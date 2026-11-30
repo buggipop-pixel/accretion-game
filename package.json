@@ -35,6 +35,7 @@
     "test:admin": "node tests/admin-trust-test.js",
     "test:admin-summary": "node tests/admin-summary-test.js",
     "test:save-codec": "node tests/save-codec-test.js",
+    "test:server-load": "node tests/server-load-cas-test.js",
     "test:push": "node tests/push-presence-test.js",
     "test:attack-notices": "node tests/attack-notices-test.js",
     "test:push-notices": "node tests/push-notices-test.js",

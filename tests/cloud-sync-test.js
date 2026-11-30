@@ -34,12 +34,29 @@ function makeServer() {
     writes: 0,
     conflicts: 0,
     requests: [],
+    // ★ Регрессионные тесты отказов: 0 — штатный ответ (старые проверки не меняются).
+    saveFailStatus: 0,
+    loadFailStatus: 0,
+    // ★ Держим POST /api/save «в полёте», чтобы проверить flushCloudOnHide().
+    holdSave: false,
+    _heldSaves: [],
+    releaseHeldSaves() {
+      const list = this._heldSaves.slice();
+      this._heldSaves.length = 0;
+      for (let i = 0; i < list.length; i++) list[i]();
+    },
     handle(url, body, init) {
       this.requests.push({ url, body, init });
       if (url.endsWith('/api/load')) {
+        if (this.loadFailStatus) {
+          return { __status: this.loadFailStatus, ok: false, error: 'mock load failure' };
+        }
         return { ok: true, data: this.data, saved_at: this.saved_at, version: this.version };
       }
       if (url.endsWith('/api/save')) {
+        if (this.saveFailStatus) {
+          return { __status: this.saveFailStatus, ok: false, error: 'mock save failure', conflict: false };
+        }
         const base = Number(body.baseVersion);
         if (this.data && (!Number.isFinite(base) || base !== this.version)) {
           this.conflicts++;
@@ -94,6 +111,10 @@ function makeDevice(server, opts) {
       throw new TypeError('keepalive body exceeds ' + keepaliveBodyLimit + ' bytes');
     }
     const body = rawBody ? JSON.parse(rawBody) : {};
+    // ★ Тест 4: держим save «в полёте», пока тест не отпустит запрос.
+    if (server.holdSave && url.endsWith('/api/save')) {
+      await new Promise(function (resolve) { server._heldSaves.push(resolve); });
+    }
     const result = server.handle(url, body, init);
     const status = result.__status || 200;
     return { ok: status === 200, status, json: async () => result };
@@ -114,6 +135,9 @@ function makeDevice(server, opts) {
       getElementById: () => ({ classList: { contains: () => false } }),
     },
     window: {
+      // Тесты гоняют облачные пути: включаем облако явно. Отдельный
+      // регресс на выключенное облако — ниже (§19).
+      __CLOUD_ENABLED__: cfg.cloudDisabled ? false : true,
       isResetting: false,
       addEventListener() {},
       confirm: () => true,
@@ -672,6 +696,184 @@ function settle() {
   assert('Возврат: сеть недоступна → offline для локального досчёта',
     offlineRes.ok === false && offlineRes.offline === true,
     JSON.stringify(offlineRes));
+
+  // ══════════════════════════════════════════════════════════════
+  // 15. 🛡 РЕГРЕССИЯ: грязный локальный прогресс НЕ выбрасывается
+  // Симптом бага: облако старее, но version на сервере выше (потерянный
+  // ответ keepalive-сейва / второе устройство). Старый код при старте
+  // молча применял облако и терял локальный прогресс. Контракт: сначала
+  // всегда пытаемся отправить локальный сейв, и только при неудаче
+  // (сеть/5xx/403/429/401) облако НЕ применяется, а dirty остаётся.
+  // ══════════════════════════════════════════════════════════════
+  const divergeServer = makeServer();
+  divergeServer.data = {
+    stage: 'system', lastTick: 1700000000000, dust: 900, dustTotal: 900000,
+    prestigeLevel: 0, galaxies: 0, totalSystemsCreated: 1,
+    planets: [{}, {}], otherSystems: [],
+  };
+  divergeServer.saved_at = 1700000000000;
+  divergeServer.version = 7; // сервер ушёл вперёд
+  const Diverge = makeDevice(divergeServer, {
+    knownVersion: 3, // локальная версия отстаёт от серверной
+    initialSave: {
+      stage: 'system', lastTick: 1700000100000, dust: 500000, dustTotal: 1200000,
+      prestigeLevel: 0, galaxies: 0, totalSystemsCreated: 3,
+      planets: [{}, {}, {}], otherSystems: [{}],
+    },
+  });
+  Diverge.S.dust = 500000;
+  Diverge.S.dustTotal = 1200000;
+  Diverge.localStorage.setItem('accretion_cloud_dirty', '1');
+  const divergeSync = await Diverge.context.window.syncCloudOnStart();
+  const divergeSaves = divergeServer.requests.filter((r) => r.url.endsWith('/api/save'));
+  const divergeLocalNow = JSON.parse(Diverge.localStorage.getItem(SAVE_KEY));
+  assert('Регрессия версий: клиент хотя бы раз пытается отправить локальный сейв',
+    divergeSaves.length >= 1, 'save-запросов: ' + divergeSaves.length + ' sync=' + divergeSync);
+  assert('Регрессия версий: локальный прогресс цел в памяти (старое облако не применено)',
+    Diverge.S.dust === 500000 && Diverge.S.dustTotal === 1200000,
+    'dust=' + Diverge.S.dust + ' dustTotal=' + Diverge.S.dustTotal);
+  assert('Регрессия версий: локальный прогресс цел в localStorage',
+    divergeLocalNow.dust === 500000 && divergeLocalNow.dustTotal === 1200000,
+    'local dust=' + divergeLocalNow.dust + ' dustTotal=' + divergeLocalNow.dustTotal);
+  // 409-ветка обязана взять серверную версию как базу — досылаем и проверяем результат.
+  const divergePush = await Diverge.context.window.cloudSaveGame();
+  assert('Регрессия версий: локальный сейв доезжает до сервера и становится облаком',
+    divergePush.ok === true && divergeServer.data && divergeServer.data.dust === 500000 &&
+    Number(divergeServer.data.dustTotal) === 1200000,
+    JSON.stringify(divergePush) + ' server dust=' + (divergeServer.data && divergeServer.data.dust));
+  assert('Регрессия версий: после подтверждённой записи dirty снят',
+    Diverge.localStorage.getItem('accretion_cloud_dirty') === null);
+
+  // ══════════════════════════════════════════════════════════════
+  // 16. 🛡 Сбой записи в облако (500 и 403) не затирает локальный прогресс
+  // ══════════════════════════════════════════════════════════════
+  for (const failStatus of [500, 403]) {
+    const failServer = makeServer();
+    failServer.saveFailStatus = failStatus;
+    failServer.data = {
+      stage: 'system', lastTick: 1700000000000, dust: 900, dustTotal: 900000,
+      prestigeLevel: 0, galaxies: 0, totalSystemsCreated: 1,
+    };
+    failServer.saved_at = 1700000000000;
+    failServer.version = 7;
+    const FailDev = makeDevice(failServer, {
+      knownVersion: 7,
+      initialSave: {
+        stage: 'system', lastTick: 1700000100000, dust: 500000, dustTotal: 1200000,
+        prestigeLevel: 0, galaxies: 0, totalSystemsCreated: 3,
+      },
+    });
+    FailDev.S.dust = 500000;
+    FailDev.localStorage.setItem('accretion_cloud_dirty', '1');
+    const failSync = await FailDev.context.window.syncCloudOnStart();
+    const failLocal = JSON.parse(FailDev.localStorage.getItem(SAVE_KEY));
+    assert('Сбой save ' + failStatus + ': локальный прогресс цел в памяти',
+      FailDev.S.dust === 500000 && FailDev.S.dustTotal === 1200000,
+      'dust=' + FailDev.S.dust);
+    assert('Сбой save ' + failStatus + ': локальный прогресс цел в localStorage',
+      failLocal.dust === 500000 && failLocal.dustTotal === 1200000,
+      'local dust=' + failLocal.dust);
+    assert('Сбой save ' + failStatus + ': dirty остаётся для следующего старта',
+      FailDev.localStorage.getItem('accretion_cloud_dirty') === '1');
+    assert('Сбой save ' + failStatus + ': облачный сейв не применён (sync=false)',
+      failSync === false && failServer.data.dust === 900,
+      'sync=' + failSync + ' cloud dust=' + failServer.data.dust);
+  }
+
+  // ══════════════════════════════════════════════════════════════
+  // 17. 🛡 Недоступная загрузка (/api/load 503) не очищает dirty
+  // ══════════════════════════════════════════════════════════════
+  const loadFailServer = makeServer();
+  loadFailServer.loadFailStatus = 503; // и peek, и обычный load отдают {ok:false}
+  loadFailServer.saveFailStatus = 500; // сеть «лежит» целиком
+  loadFailServer.data = { stage: 'system', lastTick: 1700000000000, dust: 900, dustTotal: 900000 };
+  loadFailServer.saved_at = 1700000000000;
+  loadFailServer.version = 7;
+  const LoadFail = makeDevice(loadFailServer, {
+    knownVersion: 3,
+    initialSave: {
+      stage: 'system', lastTick: 1700000100000, dust: 500000, dustTotal: 1200000,
+      prestigeLevel: 0, galaxies: 0, totalSystemsCreated: 3,
+    },
+  });
+  LoadFail.S.dust = 500000;
+  LoadFail.localStorage.setItem('accretion_cloud_dirty', '1');
+  const loadFailSync = await LoadFail.context.window.syncCloudOnStart();
+  const loadFailLocal = JSON.parse(LoadFail.localStorage.getItem(SAVE_KEY));
+  assert('Загрузка 503: локальный прогресс цел в памяти и в localStorage',
+    LoadFail.S.dust === 500000 && loadFailLocal.dust === 500000,
+    'memory=' + LoadFail.S.dust + ' local=' + loadFailLocal.dust);
+  assert('Загрузка 503: dirty не снят без подтверждённой записи',
+    LoadFail.localStorage.getItem('accretion_cloud_dirty') === '1');
+  assert('Загрузка 503: облачный сейв не применён и версия не принята',
+    loadFailSync === false && LoadFail.localStorage.getItem('accretion_cloud_version') !== '7',
+    'sync=' + loadFailSync + ' version=' + LoadFail.localStorage.getItem('accretion_cloud_version'));
+
+  // ══════════════════════════════════════════════════════════════
+  // 18. 🛡 Закрытие вкладки пишет локальный сейв, даже если save в полёте
+  // ══════════════════════════════════════════════════════════════
+  const hideServer = makeServer();
+  hideServer.holdSave = true; // POST /api/save «висит» в сети
+  hideServer.data = { stage: 'system', lastTick: 1700000000000, dust: 100, dustTotal: 100 };
+  hideServer.saved_at = 1700000000000;
+  hideServer.version = 7;
+  const HideDev = makeDevice(hideServer, {
+    knownVersion: 7,
+    initialSave: { stage: 'system', lastTick: 1700000100000, dust: 700, dustTotal: 700 },
+  });
+  HideDev.S.dust = 700;
+  HideDev.localStorage.setItem('accretion_cloud_dirty', '1');
+  const hideInFlight = HideDev.context.window.cloudSaveGame(); // НЕ await — запрос в полёте
+  HideDev.S.dust = 777;                                      // прогресс после последнего сейва
+  HideDev.S.dustTotal = 777;
+  const hideFlushed = HideDev.context.window.flushCloudOnHide();
+  const hideLocal = JSON.parse(HideDev.localStorage.getItem(SAVE_KEY));
+  assert('Закрытие: локальный сейв записан, пока облачный save в полёте',
+    hideLocal.dust === 777 && hideLocal.dustTotal === 777,
+    'local dust=' + hideLocal.dust + ' flushed=' + hideFlushed);
+  assert('Закрытие: dirty-флаг не теряется при закрытии',
+    HideDev.localStorage.getItem('accretion_cloud_dirty') === '1');
+  hideServer.releaseHeldSaves();
+  await settle();
+  if (hideInFlight && typeof hideInFlight.catch === 'function') hideInFlight.catch(function () {});
+
+  // ═══════════════════════════════════════════════════════════════════
+  // 19. ★ Облако ВЫКЛЮЧЕНО (лимит Upstash): ни одного запроса, локально живёт
+  // ═══════════════════════════════════════════════════════════════════
+  const offServer = makeServer();
+  offServer.data = { stage: 'system', lastTick: 9, dust: 123, dustTotal: 123 };
+  offServer.version = 5;
+  const OffDev = makeDevice(offServer, {
+    cloudDisabled: true,
+    knownVersion: 5,
+    initialSave: { stage: 'system', lastTick: 1700000100000, dust: 4242, dustTotal: 4242 },
+  });
+  OffDev.S.dust = 4242;
+  OffDev.localStorage.setItem('accretion_cloud_dirty', '1');
+  const offSync = await OffDev.context.window.syncCloudOnStart();
+  assert('Облако выключено: синхронизация не запущена', offSync === false);
+  assert('Облако выключено: ни одного сетевого запроса',
+    offServer.requests.length === 0,
+    'requests=' + offServer.requests.length);
+  assert('Облако выключено: локальный прогресс в памяти цел',
+    OffDev.S.dust === 4242, 'dust=' + OffDev.S.dust);
+  const offLocal = JSON.parse(OffDev.localStorage.getItem(SAVE_KEY));
+  assert('Облако выключено: локальный сейв в localStorage цел',
+    offLocal.dust === 4242, 'dust=' + offLocal.dust);
+  // Локальный сейв при закрытии обязан записаться, а не уйти в сеть.
+  const offBefore = offServer.requests.length;
+  OffDev.S.dust = 5555;
+  OffDev.context.window.flushCloudOnHide();
+  const offHide = JSON.parse(OffDev.localStorage.getItem(SAVE_KEY));
+  assert('Облако выключено: закрытие пишет локально и не ходит в сеть',
+    offHide.dust === 5555 && offServer.requests.length === offBefore,
+    'dust=' + offHide.dust + ' requests=' + offServer.requests.length);
+  // saveGame (state.js) вызывает autoSaveToCloud — он обязан быть no-op.
+  OffDev.context.saveGame();
+  await settle();
+  assert('Облако выключено: saveGame не отправляет прогресс на сервер',
+    offServer.requests.length === offBefore);
+
 
   console.log('========================================');
   console.log(process.exitCode === 1 ? '❌ Есть падения' : '✅ Все проверки пройдены');

@@ -112,6 +112,9 @@ const mockDocument = {
 // Игра вешает публичное API на window (window.S, window.dustPerSec и т.д.),
 // поэтому window ОБЯЗАН быть тем же объектом, что и глобальный контекст.
 const context = {
+  // В игре облако по умолчанию выключено (локальные сейвы); в тестах — включено,
+  // чтобы облачные модули вели себя как раньше.
+  __CLOUD_ENABLED__: true,
   console,
   document: mockDocument,
   localStorage: localStorageMock,

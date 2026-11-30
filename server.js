@@ -498,6 +498,52 @@ async function redisGet(key) {
   return result;
 }
 
+// ★ СТРОГОЕ чтение сейва: отличаем «ключа нет» от «прочитать не удалось».
+//   redisGet() намеренно оставлен мягким (null и для отсутствующего ключа, и
+//   для HTTP-ошибки/битого конверта) — его используют десятки путей, которым
+//   сбой чтения не критичен. Для облачного сейва это недопустимо: ответ
+//   «облако пусто» при 403/квоте/битом конверте заставляет клиента играть
+//   локально и затем затирать прогресс.
+//   Возвращает { ok:true, value } (value === null — ключа действительно нет)
+//   либо { ok:false, error }.
+async function redisGetEx(key) {
+  const url = `${REDIS_URL}/get/${encodeURIComponent(key)}`;
+  let r;
+  try {
+    r = await fetch(url, { headers: { Authorization: `Bearer ${REDIS_TOKEN}` } });
+  } catch (e) {
+    console.warn(`[redis] GET ${key} → ${e.message}`);
+    return { ok: false, error: e.message };
+  }
+  if (!r.ok) {
+    const detail = await upstashErrorDetail(r);
+    const err = upstashHttpError(r.status, detail);
+    console.warn(`[redis] GET ${key} → ${err.message}`);
+    return { ok: false, error: err.message };
+  }
+  let data;
+  try {
+    data = await r.json();
+  } catch (e) {
+    console.warn(`[redis] GET ${key} → bad response: ${e.message}`);
+    return { ok: false, error: 'bad response: ' + e.message };
+  }
+  if (data && data.error) {
+    console.warn(`[redis] GET ${key} → ${data.error}`);
+    return { ok: false, error: String(data.error) };
+  }
+  const result = data ? data.result : null;
+  if (isSaveKey(key) && typeof result === 'string' && result.length > 0) {
+    try {
+      return { ok: true, value: await decodeSaveValue(result) };
+    } catch (e) {
+      console.warn(`[redis] GET ${key} → ${e.message}`);
+      return { ok: false, error: e.message };
+    }
+  }
+  return { ok: true, value: result };
+}
+
 // Удаление ключа (админке нужно сносить сейв и кошелёк игрока).
 // Upstash REST: одиночную команду можно отправить путём /del/{key}.
 async function redisDel(key) {
@@ -1126,7 +1172,14 @@ app.post('/api/save', async (req, res) => {
     // Если на сервере уже новее — отдаём 409 + актуальный сейв, чтобы клиент
     // не затёр прогресс с другого устройства «вслепую».
     const cloudKey = `cloudsave:${user.id}`;
-    const existingRaw = await redisGet(cloudKey);
+    // ★ Строгое чтение: сбой Upstash (403/квота/сеть) — это НЕ «сейва нет».
+    //   Иначе curVersion стал бы 0 и клиент получил бы ложный конфликт/потерю.
+    const existingRead = await redisGetEx(cloudKey);
+    if (!existingRead.ok) {
+      console.warn(`[save] не удалось прочитать облачный сейв user=${user.id}: ${existingRead.error}`);
+      return res.status(503).json({ error: 'Не удалось прочитать облачный сейв (хранилище недоступно)', retry: true });
+    }
+    const existingRaw = existingRead.value;
     const existing = parseRedisJson(existingRaw);
     const curVersion = (existing && typeof existing.version === 'number') ? existing.version : 0;
 
@@ -1443,7 +1496,14 @@ app.post('/api/load', async (req, res) => {
       return res.status(429).json({ error: 'Too frequent' });
     }
 
-    const raw = await redisGet(`cloudsave:${user.id}`);
+    // ★ Строгое чтение: сбой Upstash — это НЕ «облако пусто». Иначе клиент
+    //   решает, что сейва нет, и его прогресс теряется/затирается.
+    const cloudRead = await redisGetEx(`cloudsave:${user.id}`);
+    if (!cloudRead.ok) {
+      console.warn(`[load] не удалось прочитать облачный сейв user=${user.id}: ${cloudRead.error}`);
+      return res.status(503).json({ ok: false, error: 'Не удалось прочитать облачный сейв (хранилище недоступно)', retry: true });
+    }
+    const raw = cloudRead.value;
     if (!raw) return res.json({ ok: true, data: null, saved_at: 0 });
 
     let payload = parseRedisJson(raw);
@@ -1468,6 +1528,8 @@ app.post('/api/load', async (req, res) => {
     let authoritative = false;
     let walletView = null;
     let loadVersion = Number(payload.version) || 0;
+    // ★ Запоминаем ТО, что реально лежит в Redis, до мутации payload.
+    const originalSavedAt = payload.saved_at;
 
     if (gameCore && data && typeof data === 'object' && typeof data.stage === 'string' && payload.saved_at) {
       let tick = null;
@@ -1499,7 +1561,13 @@ app.post('/api/load', async (req, res) => {
           payload.version = loadVersion + 1;
           const loadCas = await redisSetIfVersion(`cloudsave:${user.id}`,
             JSON.stringify(payload), loadVersion);
-          loadVersion = payload.version;
+          // ★ CAS не записал сейв (Upstash 403/квота/сеть). НЕЛЬЗЯ отдавать
+          //   клиенту version/saved_at, которых нет в хранилище: он запомнит
+          //   фантомную версию, следующий /api/save получит 409 и откатит прогресс.
+          if (loadCas.failed) {
+            console.warn(`[load] user=${user.id}: тик не сохранён (хранилище недоступно) — отдаю 503`);
+            return res.status(503).json({ ok: false, error: 'Не удалось сохранить на сервер (хранилище недоступно)', retry: true });
+          }
           if (!loadCas.ok) {
             // ★ Пока читали/тикали, клиент успел сохраниться — его сейв новее.
             const fresh = parseRedisJson(loadCas.currentRaw);
@@ -1507,6 +1575,11 @@ app.post('/api/load', async (req, res) => {
               payload = fresh;
               data = fresh.data;
               loadVersion = Number(fresh.version) || 0;
+            } else {
+              // Конфликт без пригодного сейва (битый конверт): не выдаём
+              // фантомные version/saved_at — возвращаем то, что в Redis.
+              payload.version = loadVersion;
+              payload.saved_at = originalSavedAt;
             }
             offline = null;
           } else if (tick.out && Number(tick.elapsedSec) >= 30) {

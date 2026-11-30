@@ -115,6 +115,7 @@ function makeDevice(server, opts) {
     clearInterval: () => {},
     document: { visibilityState: 'visible', addEventListener() {}, getElementById: () => null },
     window: {
+      __CLOUD_ENABLED__: true, // тесты гоняют облачные пути
       isResetting: false,
       addEventListener() {},
       confirm: () => true,

@@ -95,6 +95,27 @@ window.cloudFetch = cloudFetch;
 
 try { console.log('[CloudSave] API base:', CLOUD_API); } catch (e) { /* ignore */ }
 
+// ═══════════════════════════════════════════════════════════════
+//  ГЛАВНЫЙ ВЫКЛЮЧАТЕЛЬ ОБЛАКА
+//  Сервер исчерпал месячный лимит Upstash, поэтому прогресс пока
+//  сохраняется ТОЛЬКО локально: без синхронизации, присутствия,
+//  отчётов о кликах/наградах и пушей на сервер. Локальный сейв
+//  (state.js) и автосейв каждые 4 с продолжают работать как раньше.
+//  Когда лимит восстановят: CLOUD_ENABLED = true + деплой.
+//  Для отладки можно включить без правки кода:
+//    localStorage.setItem('accretion_cloud_enabled', '1')
+// ═══════════════════════════════════════════════════════════════
+const CLOUD_ENABLED = (function () {
+  try {
+    if (typeof window !== 'undefined') {
+      if (window.__CLOUD_ENABLED__ === true) return true;
+      if (window.__CLOUD_ENABLED__ === false) return false;
+    }
+    if (localStorage.getItem('accretion_cloud_enabled') === '1') return true;
+  } catch (e) { /* localStorage недоступен */ }
+  return false;
+})();
+
 // Автосинхронизация при старте и автосохранение в облако
 const CLOUD_AUTOSYNC = true;
 // ★ Квота Upstash: каждый save = чтение старого сейва + запись нового
@@ -219,6 +240,9 @@ function isTelegramEnvironment() {
 }
 
 function isCloudAvailable() {
+  // ★ Облако выключено (лимит Upstash исчерпан) — все сетевые пути
+  //   сохранения/присутствия сами становятся no-op, локальный сейв живёт.
+  if (!CLOUD_ENABLED) return false;
   return isTelegramEnvironment();
 }
 
@@ -362,10 +386,8 @@ function cloudStageRank(stage) {
 function localProgressIsAhead(local, cloud) {
   if (!local || !cloud) return false;
 
-  const localStage = cloudStageRank(local.stage);
-  const cloudStage = cloudStageRank(cloud.stage);
-  if (localStage !== cloudStage) return localStage > cloudStage;
-
+  // Вспышка — раньше стадии: после неё stage законно сбрасывается назад,
+  // а prestigeLevel/galaxies только растут.
   const localPrestige = Number(local.prestigeLevel) || 0;
   const cloudPrestige = Number(cloud.prestigeLevel) || 0;
   if (localPrestige !== cloudPrestige) return localPrestige > cloudPrestige;
@@ -374,15 +396,50 @@ function localProgressIsAhead(local, cloud) {
   const cloudGalaxies = Number(cloud.galaxies) || 0;
   if (localGalaxies !== cloudGalaxies) return localGalaxies > cloudGalaxies;
 
+  const localStage = cloudStageRank(local.stage);
+  const cloudStage = cloudStageRank(cloud.stage);
+  if (localStage !== cloudStage) return localStage > cloudStage;
+
+  // Дальше — только монотонно растущие счётчики: их облако не может
+  // «уменьшить» без Вспышки.
   const localSystems = Number(local.totalSystemsCreated) || 0;
   const cloudSystems = Number(cloud.totalSystemsCreated) || 0;
   if (localSystems !== cloudSystems) return localSystems > cloudSystems;
 
-  // dustTotal — накопленная пыль, её нельзя «потратить», поэтому она хорошо
-  // показывает, что прогресс не откатился.
+  if (Array.isArray(local.planets) && Array.isArray(cloud.planets) &&
+      local.planets.length !== cloud.planets.length) {
+    return local.planets.length > cloud.planets.length;
+  }
+  if (Array.isArray(local.otherSystems) && Array.isArray(cloud.otherSystems) &&
+      local.otherSystems.length !== cloud.otherSystems.length) {
+    return local.otherSystems.length > cloud.otherSystems.length;
+  }
+
+  // dustTotal — накопленная пыль, её нельзя «потратить». Небольшой запас
+  // покрывает серверный тик, но не даёт выбросить реально бо́льший прогресс:
+  // раньше требовалось «в 2 раза + 1 млн», из-за чего откаты выживали.
   const localTotal = Number(local.dustTotal) || 0;
   const cloudTotal = Number(cloud.dustTotal) || 0;
-  return localTotal > cloudTotal * 2 + 1000000;
+  if (localTotal > cloudTotal) {
+    const slack = Math.max(1000, cloudTotal * 0.01);
+    return localTotal > cloudTotal + slack;
+  }
+  return false;
+}
+
+// ★ Локальная Вспышка не может «откатиться» облаком: prestigeLevel/galaxies
+//   только растут, а stage после Вспышки законно сбрасывается назад, поэтому
+//   обычное сравнение стадий здесь дало бы ложное «облако впереди».
+function localPrestigeIsAhead(local, cloud) {
+  if (!local || !cloud) return false;
+  return (Number(local.prestigeLevel) || 0) > (Number(cloud.prestigeLevel) || 0) ||
+         (Number(local.galaxies) || 0) > (Number(cloud.galaxies) || 0);
+}
+
+// Общий арбитр: локальный сейв нельзя выбрасывать, если он впереди по
+// Вспышке/галактикам или по накопленному прогрессу.
+function localIsAhead(local, cloud) {
+  return localPrestigeIsAhead(local, cloud) || localProgressIsAhead(local, cloud);
 }
 
 // Страховка: перед заменой локального сейва облачным сохраняем предыдущий
@@ -651,6 +708,24 @@ function mergeOwnedProgress(local, cloud) {
       const cloudSettings = (cloud.settings && typeof cloud.settings === 'object') ? cloud.settings : {};
       out.settings = Object.assign({}, cloudSettings, local.settings);
     }
+    // 6б. Накопленный прогресс не откатывается, даже если облако принято:
+    //     dustTotal нельзя потратить, а фазы проходятся только вперёд.
+    if (!prestigeBoundary) {
+      const localDustTotal = Number(local.dustTotal) || 0;
+      const cloudDustTotal = Number(cloud.dustTotal) || 0;
+      if (localDustTotal > cloudDustTotal) out.dustTotal = local.dustTotal;
+      if (local.phaseProgress && typeof local.phaseProgress === 'object') {
+        const cloudPhase = (cloud.phaseProgress && typeof cloud.phaseProgress === 'object')
+          ? cloud.phaseProgress : {};
+        const mergedPhase = Object.assign({}, cloudPhase);
+        Object.keys(local.phaseProgress).forEach(function(k) {
+          const lv = Number(local.phaseProgress[k]) || 0;
+          const cv = Number(cloudPhase[k]) || 0;
+          if (lv > cv) mergedPhase[k] = lv;
+        });
+        out.phaseProgress = mergedPhase;
+      }
+    }
 
     // 7. Стадия не откатывается назад (например, локально уже галактика,
     //    а устаревшее облако ещё система).
@@ -755,6 +830,7 @@ async function postCloudSave(body, keepalive) {
 
 // ─── Сохранить в облако ─────────────────────────────────────────
 async function cloudSaveGame(options) {
+  if (!CLOUD_ENABLED) return { ok: false, error: 'cloud-disabled' };
   if (isResetInProgress()) return { ok: false, error: 'resetting' }; // ★ не сохраняем во время сброса
   const initData = getTgInitData();
   if (!initData) return { ok: false, error: 'not-telegram' };
@@ -832,7 +908,7 @@ async function cloudSaveGame(options) {
       // потерялся. Локальный прогресс впереди облака — не откатываем его,
       // а берём серверную версию как базу и досылаем свой сейв.
       const localNow = readLocalSave();
-      if (isValidCloudSave(cloud) && localProgressIsAhead(localNow, cloud)) {
+      if (isValidCloudSave(cloud) && localIsAhead(localNow, cloud)) {
         console.warn('[Save] 409: локальный сейв впереди облака — досылаем (база v' + serverVersion + ')');
         setCloudVersion(serverVersion); // наша база для досылки
         scheduleCloudRetry(CLOUD_SAVE_MIN_INTERVAL_MS);
@@ -1030,6 +1106,7 @@ function autoSaveToCloud(force, useKeepalive, opts) {
 
 // ─── Загрузить из облака (ручная/внутренняя загрузка) ───────────
 async function cloudLoadGame(force) {
+  if (!CLOUD_ENABLED) return { ok: false, error: 'cloud-disabled' };
   const initData = getTgInitData();
   if (!initData) return { ok: false, error: 'not-telegram' };
 
@@ -1136,6 +1213,13 @@ function applyCloudSaveToRuntime(cloudData) {
 // ★ Точка входа синхронизации при старте (вызывается из main.js start()).
 // Логика серверная и жёсткая: если в облаке есть сейв — применяем его всегда.
 async function syncCloudOnStart() {
+  // ★ Облако выключено: ни одного запроса, играем на локальном сейве.
+  //   Флаг для main.js сбрасываем — значит «серверный сейв не применён».
+  window.__cloudSaveAppliedOnStart = false;
+  if (!CLOUD_ENABLED) {
+    console.log('[Sync] облако отключено (CLOUD_ENABLED=false) — прогресс только локально.');
+    return false;
+  }
   if (window.isResetting) return false;
   // ★ Флаг для main.js: применили ли серверный сейв на старте. Если да —
   // офлайн уже посчитан сервером, и локальный расчёт нужен только как fallback.
@@ -1189,28 +1273,13 @@ async function syncCloudOnStart() {
       if (!readLocalSave()) {
         clearCloudDirty();
       } else {
-        // ★ Прежде чем пушить локальный сейв, сверяем версию облака: если
-        //   на сервере уже новее (играли на другом устройстве), пушить старьё
-        //   нельзя — иначе устаревший телефон затрёт свежий сейв после Вспышки.
-        let cloudAhead = false;
-        try {
-          const peekRes = await cloudFetch('/api/load', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ initData: initData, peek: true }),
-          });
-          const peekJson = await peekRes.json();
-          // ★ Если локально уже сделана Вспышка (prestigeLevel/galaxies выше),
-          //   серверное «новее» — это пассивный тик старого сейва: свой прогресс
-          //   не выбрасываем, а досылаем.
-          const localNow = readLocalSave();
-          const localPrestigeAhead = !!(localNow && peekJson && peekJson.data &&
-            ((Number(localNow.prestigeLevel) || 0) > (Number(peekJson.data.prestigeLevel) || 0) ||
-             (Number(localNow.galaxies) || 0) > (Number(peekJson.data.galaxies) || 0)));
-          cloudAhead = !!(peekJson && peekJson.ok && peekJson.data &&
-            cloudVersionFrom(peekJson) > getCloudVersion() && !localPrestigeAhead);
-        } catch (peekErr) { /* сверка не обязательна */ }
-        if (!cloudAhead) {
+        // ★ Есть несохранённый локальный прогресс — сначала отправляем ЕГО.
+        //   Раньше здесь сверялась только версия облака: если сервер успел
+        //   поднять version (пассивный тик, другое устройство, а при упавшей
+        //   записи — «фантомная» версия из /api/load), локальный прогресс
+        //   молча заменялся старым облаком и dirty снимался — игрок
+        //   «откатывался» на каждом входе. Арбитр теперь — ответ сервера:
+        //   успешный save или 409 с актуальным сейвом.
         console.log('[Sync] Есть несохранённый локальный прогресс — сначала отправляем его в облако.');
         const pushed = await cloudSaveGame();
         if (pushed && pushed.ok) {
@@ -1233,11 +1302,15 @@ async function syncCloudOnStart() {
           return false;
         }
         if (pushed && pushed.status === 401) {
-          // Может протухнуть initData при очень долгой сессии — просто играем локально.
+          // Может протухнуть initData при очень долгой сессии — играем локально.
+          console.warn('[Sync] 401: прогресс остаётся на устройстве.');
           return false;
         }
+        // 400/403/409-«unresolved» и прочие отказы: сервер НЕ принял
+        // локальный сейв. Облако не применяем — иначе откатим прогресс.
+        console.warn('[Sync] save не принят (' +
+          ((pushed && (pushed.status || pushed.error)) || '?') + ') — локальный прогресс оставляем.');
         return false;
-        }
       }
     }
 
@@ -1405,6 +1478,7 @@ function stopCloudAutosave() {
 
 // ★ Включает автосохранение при сворачивании/закрытии (идемпотентно)
 function initCloudSave() {
+  if (!CLOUD_ENABLED) return false; // облако выключено — локальный автосейв уже работает
   if (isResetInProgress()) return false;
   try {
     if (window.__cloudSaveInited) {
@@ -1424,6 +1498,7 @@ let _clickFlushBusy = false;
 
 function flushClicks() {
   _clickTimer = null;
+  if (!CLOUD_ENABLED) { _clickBuffer = 0; return; } // облако выключено — не копим мусор
   if (_clickFlushBusy) return;
 
   const clicks = _clickBuffer;
@@ -1487,6 +1562,7 @@ function resetRewardBaseline() {
 }
 
 async function reportRewards() {
+  if (!CLOUD_ENABLED) return null;
   if (!window.__serverWallet) return null;
   const initData = getTgInitData();
   if (!initData || typeof S === 'undefined' || !S) return null;
@@ -1687,6 +1763,7 @@ let _presenceReportAt = 0;
 let _presenceReported = null;
 
 async function reportPresence(force) {
+  if (!CLOUD_ENABLED) return false;
   const initData = getTgInitData();
   if (!initData) return false; // Вне Telegram админке нечего показывать
 
@@ -1846,6 +1923,7 @@ function _notifyWarnNoSubscription() {
 //   false — сеть/сервер подвели, вызов стоит повторить;
 //   null  — отправлять не нужно (нет initData, пуши выключены, игрок в игре).
 async function sendPushNotification(message, type) {
+  if (!CLOUD_ENABLED) return null;
   const initData = getTgInitData();
   if (!initData) return null; // Вне Telegram пуши недоступны
   if (typeof S !== 'undefined' && S && S.settings && S.settings.pushEnabled === false) return null;
@@ -1974,6 +2052,10 @@ window.addEventListener('load', function() {
 let _lastHideFlushAt = 0;
 function flushCloudOnHide() {
   try {
+    // ★ Локально пишем ВСЕГДА и САМОЙ ПЕРВОЙ: WebView/вкладку могут убить
+    //   в любую миллисекунду, а облачный save в полёте длится до 20-40 с.
+    //   Раньше ранние return ниже теряли последние секунды прогресса.
+    if (typeof saveGame === 'function') saveGame({ skipCloud: true });
     if (!isCloudAvailable()) return false;
     if (isResetInProgress()) return false;
     // До первой синхронизации не пушим устаревший локальный сейв.
@@ -1981,8 +2063,6 @@ function flushCloudOnHide() {
     if (_cloudSaveInFlight > 0) return false; // уже летит свежее состояние
     if (Date.now() - _lastHideFlushAt < 1500) return false;
     _lastHideFlushAt = Date.now();
-    // Локально пишем всегда: быстро и без сети.
-    if (typeof saveGame === 'function') saveGame({ skipCloud: true });
     if (!isCloudDirty()) {
       console.debug('[Save] закрытие: локальный сейв записан, отправлять в облако нечего');
       return false;

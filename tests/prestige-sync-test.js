@@ -97,6 +97,7 @@ function makeDevice(server, opts) {
       getElementById: () => ({ classList: { contains: () => false } }),
     },
     window: {
+      __CLOUD_ENABLED__: true, // тесты гоняют облачные пути
       isResetting: false,
       addEventListener() {},
       confirm: () => true,

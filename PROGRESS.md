@@ -1,5 +1,43 @@
 # 📓 PROGRESS — журнал сессий
 
+## Сессия: облако ВЫКЛЮЧЕНО — прогресс только локальный (лимит Upstash)
+
+**Требование:** «Договаривались, что прогресс пока сохраняется только локально, так как сервер исчерпал лимит на месяц». То есть сетевые сохранения и весь автоматический трафик к API надо выключить, а локальный сейв оставить работающим.
+
+**Что сделано:**
+- `js/cloudsave.js` — главный выключатель `CLOUD_ENABLED` (по умолчанию `false`). Пока он выключен:
+  - `isCloudAvailable()` всегда `false` → `autoSaveToCloud`, `startCloudAutosave`, `pollCloudVersion`, `flushCloudOnHide` (сетевой пуш), `syncLiveWorldOnReturn` становятся no-op;
+  - `syncCloudOnStart()` сразу возвращает `false` (флаг `__cloudSaveAppliedOnStart=false`), запросов нет; main.js сам уходит в локальный офлайн-досчёт;
+  - `cloudSaveGame()` / `cloudLoadGame()` — ранний выход;
+  - `reportPresence()`, `flushClicks()`, `reportRewards()`, `sendPushNotification()` — ранний выход (присутствие/клики/награды/пуши не жгут квоту).
+- Локальный сейв (`js/state.js` `saveGame()` + автосейв каждые 4 с в `main.js`) и `flushCloudOnHide()` (локальная запись первой строкой) работают как раньше.
+- Включить обратно: `CLOUD_ENABLED = true` в `js/cloudsave.js` + деплой (или для отладки `localStorage.setItem('accretion_cloud_enabled', '1')`). Данные в облаке остаются как были — при включении локальный прогресс отправится первым (dirty-флаг + арбитраж по прогрессу).
+- Тесты: в харнессах облако включается явно (`window.__CLOUD_ENABLED__ = true`), иначе проверки сетевых путей неактуальны; добавлен регресс §19 «Облако выключено: ни одного запроса, локально живёт» (6 проверок).
+- `index.html` — бамп `cloudsave.js?v=20261130b`.
+
+**Проверка:** `node tests/cloud-sync-test.js` (в т.ч. §19), `tests/prestige-sync-test.js`, `tests/push-presence-test.js`, `tests/wallet-clamp-rollback-test.js`, `tests/server-load-cas-test.js`, `npm run test:all` — зелёные.
+
+## Сессия: откат прогресса после перезахода — тихий откат при упавшей записи
+
+**Симптом:** «пару дней сохранения не работали, весь прогресс после перезахода в игру откатывался».
+
+**Как воспроизвели и где корень:**
+- `server.js` `POST /api/load` (живой мир): `payload.version`/`payload.saved_at` поднимались ДО CAS-записи и возвращались клиенту даже при `loadCas.failed` (Upstash отказывает в записи — квота / Read-Only токен, чтение при этом работает). Клиент сохранял «фантомную» версию как базу CAS; следующий `/api/save` отправлял `baseVersion`, которого на сервере нет → 409 → клиент применял старое облако и снимал dirty-флаг. На каждом входе — тот же старый сейв.
+- `server.js` `redisGet` отдавал `null` и на ошибку чтения (и на битый конверт), поэтому `/api/load` отвечал `200 {ok:true,data:null}`, а `/api/save` считал `curVersion=0` — «облако пустое» вместо «хранилище недоступно».
+- `js/cloudsave.js` `syncCloudOnStart()`: в ветке «есть dirty» сравнивалась ТОЛЬКО версия облака (`cloudAhead`), а не прогресс. Если сервер поднимал version (тик/другое устройство/фантом), локальный сейв молча заменялся старым облаком и dirty снимался.
+- `js/cloudsave.js` `flushCloudOnHide()`: локальная запись стояла ПОСЛЕ ранних `return` («save в полёте/не settled»), поэтому последние секунды при закрытии WebView терялись.
+- `js/cloudsave.js` `localProgressIsAhead()`: порог `dustTotal > cloudTotal*2 + 1e6` не ловил реальные откаты.
+
+**Что сделано:**
+- `server.js` — `/api/load` больше не отдаёт несохранённую версию: при сбое CAS — `503 {ok:false}`; ошибка чтения `cloudsave:*` также → `503` (не «пустое облако»). Новый тест `tests/server-load-cas-test.js`.
+- `js/cloudsave.js` — ветка dirty всегда сначала досылает локальный сейв; `409` решается по прогрессу (`localIsAhead`: Вспышка/галактики → стадия → системы/планеты → `dustTotal` с малым запасом), а не по одному номеру версии; при отказе записи (400/401/403/5xx/сеть) облако НЕ применяется и dirty НЕ снимается; `flushCloudOnHide()` сначала пишет локальный сейв, потом проверяет «в полёте»; `mergeOwnedProgress()` держит `dustTotal`/`phaseProgress` максимумом.
+- `index.html` — бамп `cloudsave.js?v=20261130a`, `config.js?v=20261130a`; `js/config.js` — `GAME_BUILD = 2026-11-30`.
+- Тесты: `tests/cloud-sync-test.js` — новые регрессы на «dirty не выбрасывается», «сбой записи не затирает локальное», «закрытие всегда пишет локально».
+
+**Проверка:** `npm test`, `node tests/cloud-sync-test.js`, `node tests/server-load-cas-test.js` — зелёные. На старом `js/cloudsave.js` новый сценарий падал: `dust 500000 → 900`, `dustTotal 1200000 → 900000`, dirty снят (7 проверок FAIL); после фикса — `ALL OK`.
+
+**Операционное (если снова «Saves HTTP 403»):** проверить Upstash: `/admin/api/redis-health`, квота Free (500k команд / 10 GB) и что `UPSTASH_REDIS_REST_TOKEN` — основной, а не Read-Only токен. См. `DEPLOY.md` §6.2–6.3.
+
 ## Сессия: локальный сейв — невидимый для игрока, синхронизация без уведомлений
 
 **Требование:** «игрок не должен знать, что сейв у него локальный, и не должен

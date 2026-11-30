@@ -47,6 +47,8 @@ function makeDevice(opts) {
   if (cfg.hasFocusApi !== false) documentMock.hasFocus = () => focusState.hasFocus;
 
   const windowMock = {
+    // Облачные пути в тестах включаем явно (в игре по умолчанию выключено).
+    __CLOUD_ENABLED__: true,
     Telegram: { WebApp: { initData: 'mock-init-data' } },
     location: { hash: '', search: '' },
     addEventListener(type, fn) {
