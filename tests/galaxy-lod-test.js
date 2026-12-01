@@ -66,6 +66,11 @@ assert('LOD: 50 систем → уровень 2 (туманность)', lod(5
 assert('LOD: 150 систем → уровень 1 (скопление)', lod(150) === 1);
 assert('LOD: 450 систем → уровень 0 (сверхскопление)', lod(450) === 0);
 assert('LOD: 1000 систем → уровень 0', lod(1000) === 0);
+assert('LOD: 1349 систем → уровень 0', lod(1349) === 0);
+assert('LOD: 1350 систем → уровень -1 (нить)', lod(1350) === -1);
+assert('LOD: 4049 систем → уровень -1', lod(4049) === -1);
+assert('LOD: 4050 систем → уровень -2 (стена)', lod(4050) === -2);
+assert('LOD: 10000 систем → уровень -2', lod(10000) === -2);
 
 const groupSize = context.galaxyGroupSizeForLevel;
 assert('LOD: размер группы ур.0 = 450', groupSize(0) === 450);
@@ -73,11 +78,15 @@ assert('LOD: размер группы ур.1 = 150', groupSize(1) === 150);
 assert('LOD: размер группы ур.2 = 50', groupSize(2) === 50);
 assert('LOD: размер группы ур.3 = 10', groupSize(3) === 10);
 assert('LOD: размер группы ур.4 = 1', groupSize(4) === 1);
+assert('LOD: размер группы ур.-1 = 1350', groupSize(-1) === 1350);
+assert('LOD: размер группы ур.-2 = 4050', groupSize(-2) === 4050);
 
 const count = context.galaxyMacroGroupCount;
 assert('LOD: 1000 систем на ур.0 = 3 макро-объекта', count(1000, 0) === 3);
 assert('LOD: 1000 систем на ур.1 = 7 макро-объектов', count(1000, 1) === 7);
 assert('LOD: 1000 систем на ур.3 = 100 макро-объектов', count(1000, 3) === 100);
+assert('LOD: 5000 систем на ур.-1 = 4 макро-объекта', count(5000, -1) === 4);
+assert('LOD: 5000 систем на ур.-2 = 2 макро-объекта', count(5000, -2) === 2);
 
 // ─── Престиж ───
 const req = context.prestigeRequirements();
@@ -103,6 +112,14 @@ assert('Макро-имя: при 60 системах — Туманность �
 const uniqueNames = [];
 for (let i = 0; i < 120; i++) uniqueNames.push(context.galaxyMacroName(2, i));
 assert('Макро-имена: без повторов на 120 объектах', new Set(uniqueNames).size === uniqueNames.length, uniqueNames.join(', '));
+
+// Верхние ярусы: нить и стена
+const filamentName = context.galaxyMacroName(-1, 0);
+const wallName = context.galaxyMacroName(-2, 0);
+assert('Макро-имя: нить непустая и начинается с «Нить »', !!filamentName && filamentName.indexOf('Нить ') === 0, filamentName);
+assert('Макро-имя: стена непустая и начинается с «Стена »', !!wallName && wallName.indexOf('Стена ') === 0, wallName);
+assert('LOD-мета: ур.-1 — «Нить»', context.galaxyLodMeta(-1).label === 'Нить');
+assert('LOD-мета: ур.-2 — «Стена»', context.galaxyLodMeta(-2).label === 'Стена');
 
 function wait(ms) { return new Promise(function(resolve) { setTimeout(resolve, ms); }); }
 

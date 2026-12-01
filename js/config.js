@@ -7,7 +7,7 @@
 // ★ Меняй эти две строки при каждом релизе: подпись видна в «Настройках»
 //   и попадает в диагностический лог, чтобы баг-репорты были точнее.
 const GAME_VERSION = '1.0.0';
-const GAME_BUILD   = '2026-11-30';
+const GAME_BUILD   = '2026-12-01';
 
 const CFG = {
   // ─── Общие настройки ───
@@ -371,17 +371,21 @@ const PRESTIGE_CFG = {
 //  3 — созвездия (10 систем / объект),
 //  2 — туманности (50 систем / объект),
 //  1 — скопления (150 систем / объект),
-//  0 — сверхскопления (450 систем / объект).
+//  0 — сверхскопления (450 систем / объект),
+//  -1 — нити (1350 систем / объект),
+//  -2 — стены (4050 систем / объект).
 //  Пороги общие для отрисовки, квестов и престижа.
 // ═══════════════════════════════════════════════════════════════
 const GALAXY_LOD_CFG = {
-  mergeThresholds: [10, 50, 150, 450],
+  mergeThresholds: [10, 50, 150, 450, 1350, 4050],
   levels: [
     { level: 4, minSystems: 1,   groupSize: 1,   kind: 'star',          label: 'Звёзды' },
     { level: 3, minSystems: 10,  groupSize: 10,  kind: 'constellation', label: 'Созвездие' },
     { level: 2, minSystems: 50,  groupSize: 50,  kind: 'nebula',        label: 'Туманность' },
     { level: 1, minSystems: 150, groupSize: 150, kind: 'cluster',       label: 'Скопление' },
     { level: 0, minSystems: 450, groupSize: 450, kind: 'supercluster',  label: 'Сверхскопление' },
+    { level: -1, minSystems: 1350, groupSize: 1350, kind: 'filament', label: 'Нить' },
+    { level: -2, minSystems: 4050, groupSize: 4050, kind: 'wall',     label: 'Стена' },
   ],
 };
 
@@ -393,12 +397,45 @@ const GALAXY_PHASES = [
   { key: 'nebula',        level: 2, num: 7, roman: 'VII',  start: 10,  need: 50,  title: 'Туманность',     unit: 'созвездий',   macroOne: 'туманность',     macroMany: 'туманностей' },
   { key: 'cluster',       level: 1, num: 8, roman: 'VIII', start: 50,  need: 150, title: 'Скопление',      unit: 'туманностей', macroOne: 'скопление',      macroMany: 'скоплений' },
   { key: 'supercluster',  level: 0, num: 9, roman: 'IX',   start: 150, need: 450, title: 'Сверхскопление', unit: 'скоплений',   macroOne: 'сверхскопление', macroMany: 'сверхскоплений' },
+  { key: 'filament',      level: -1, num: 10, roman: 'X',  start: 1350, need: 1350, title: 'Нить',  unit: 'сверхскоплений', macroOne: 'нить',  macroMany: 'нити' },
+  { key: 'wall',          level: -2, num: 11, roman: 'XI', start: 4050, need: 4050, title: 'Стена', unit: 'нитей',         macroOne: 'стена', macroMany: 'стены' },
 ];
 
 // Текущая фаза галактики для конкретного числа систем.
 function galaxyPhaseFor(systems) {
   const n = Math.max(0, Math.floor(Number(systems) || 0));
 
+  // Верхние макро-ярусы: нити (4000+ систем) и стены — чтобы карта
+  // не заполнялась сверхскоплениями.
+  if (n >= 4050) {
+    const p = GALAXY_PHASES[5];
+    const round = Math.floor(n / 4050) + 1;
+    const inRound = n % 4050;
+    return {
+      key: p.key, num: p.num, roman: p.roman,
+      tag: 'ФАЗА ' + p.roman, title: p.title,
+      start: p.start, need: p.need,
+      progress: inRound / 4050,
+      count: Math.floor(inRound / 1350), countMax: 3, countUnit: p.unit,
+      questTitle: round > 1 ? 'Соберите ' + round + '-ю стену' : 'Собери стену',
+      round: round
+    };
+  }
+
+  if (n >= 1350) {
+    const p = GALAXY_PHASES[4];
+    const round = Math.floor(n / 1350) + 1;
+    const inRound = n % 1350;
+    return {
+      key: p.key, num: p.num, roman: p.roman,
+      tag: 'ФАЗА ' + p.roman, title: p.title,
+      start: p.start, need: p.need,
+      progress: inRound / 1350,
+      count: Math.floor(inRound / 450), countMax: 3, countUnit: p.unit,
+      questTitle: round > 1 ? 'Соберите ' + round + '-ю нить' : 'Собери нить',
+      round: round
+    };
+  }
   if (n < 50) {
     const p = GALAXY_PHASES[n < 10 ? 0 : 1];
     const first = n < 10;
@@ -449,10 +486,21 @@ const GALAXY_MACRO_PREFIX = {
   0: 'Сверхскопление',
   1: 'Скопление',
   2: 'Туманность',
-  3: 'Созвездие'
+  3: 'Созвездие',
+  '-1': 'Нить',
+  '-2': 'Стена'
 };
 
 const GALAXY_MACRO_NAMES = {
+  // Крупномасштабная структура Вселенной: нити и стены.
+  '-2': [
+    'Ланиакея', 'Великая стена Геркулеса-Кормы', 'Великая стена Слоуна',
+    'Великая стена Южной Рыбы-Кита', 'Комплекс Рыб-Кита', 'Великая стена'
+  ],
+  '-1': [
+    'Волос Вероники', 'Геркулеса', 'Ланиакеи', 'Персея-Рыб', 'Девы',
+    'Гидры-Центавра', 'Павлина-Индейца', 'Кита'
+  ],
   3: [
     'Ориона', 'Кассиопеи', 'Андромеды', 'Лиры', 'Дракона', 'Феникса',
     'Центавра', 'Гидры', 'Кита', 'Пегаса', 'Орла', 'Волопаса', 'Лебедя',
@@ -492,7 +540,7 @@ const GALAXY_MACRO_NAMES = {
 const GALAXY_ROMAN = ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'];
 
 function galaxyMacroName(level, index) {
-  const lvl = Math.max(0, Math.min(3, Math.floor(Number(level) || 0)));
+  const lvl = Math.max(-2, Math.min(3, Math.floor(Number(level) || 0)));
   const list = GALAXY_MACRO_NAMES[lvl];
   if (!list || !list.length) return 'Звёздное поле';
   const i = Math.max(0, Math.floor(Number(index) || 0));
@@ -506,6 +554,8 @@ function galaxyMacroName(level, index) {
 // Базовый (самый подробный безопасный) уровень для текущего числа систем.
 function galaxyLodForTotal(total) {
   const n = Math.max(1, Number(total) || 1);
+  if (n >= 4050) return -2;
+  if (n >= 1350) return -1;
   if (n >= 450) return 0;
   if (n >= 150) return 1;
   if (n >= 50) return 2;
@@ -514,7 +564,7 @@ function galaxyLodForTotal(total) {
 }
 
 function galaxyGroupSizeForLevel(level) {
-  const lvl = Math.max(0, Math.min(4, Math.floor(Number(level) || 0)));
+  const lvl = Math.max(-2, Math.min(4, Math.floor(Number(level) || 0)));
   for (let i = 0; i < GALAXY_LOD_CFG.levels.length; i++) {
     if (GALAXY_LOD_CFG.levels[i].level === lvl) return GALAXY_LOD_CFG.levels[i].groupSize;
   }
@@ -522,7 +572,7 @@ function galaxyGroupSizeForLevel(level) {
 }
 
 function galaxyLodMeta(level) {
-  const lvl = Math.max(0, Math.min(4, Math.floor(Number(level) || 0)));
+  const lvl = Math.max(-2, Math.min(4, Math.floor(Number(level) || 0)));
   for (let i = 0; i < GALAXY_LOD_CFG.levels.length; i++) {
     if (GALAXY_LOD_CFG.levels[i].level === lvl) return GALAXY_LOD_CFG.levels[i];
   }
@@ -543,7 +593,7 @@ function galaxyMaxLodForTotal(total) {
 
 function clampGalaxyLodForTotal(level, total) {
   const maxLod = galaxyMaxLodForTotal(total);
-  return Math.max(0, Math.min(maxLod, Math.floor(Number(level) || 0)));
+  return Math.max(-2, Math.min(maxLod, Math.floor(Number(level) || 0)));
 }
 
 // Множитель дохода за уровень вспышки (0 — вспышек ещё не было).

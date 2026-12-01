@@ -93,6 +93,25 @@ assert('Фаза IX: 600 систем → 1/3 скоплений второго 
 p = phaseFor(900);
 assert('Фаза IX: 900 систем → 3-е сверхскопление', p.round === 3 && p.count === 0, JSON.stringify(p));
 
+// ─── Верхние ярусы: нити и стены ───
+p = phaseFor(1000);
+assert('Фаза IX: 1000 систем остаётся сверхскоплением', p.key === 'supercluster' && p.num === 9 && p.roman === 'IX', JSON.stringify(p));
+p = phaseFor(1350);
+assert('Фаза X: 1350 систем → Нить', p.key === 'filament' && p.num === 10 && p.roman === 'X', JSON.stringify(p));
+assert('Фаза X: 1350 систем → 2-я нить, 0/3', p.round === 2 && p.count === 0 && p.countMax === 3, JSON.stringify(p));
+p = phaseFor(4000);
+assert('Фаза X: 4000 систем → Нить', p.key === 'filament', JSON.stringify(p));
+assert('Фаза X: 4000 систем → 2/3 сверхскоплений, 3-я нить', p.round === 3 && p.count === 2 && p.countMax === 3, JSON.stringify(p));
+assert('Фаза X: квест «Соберите 3-ю нить» и единица «сверхскоплений»',
+  /3-ю нить/.test(p.questTitle) && p.countUnit === 'сверхскоплений', JSON.stringify(p));
+p = phaseFor(4050);
+assert('Фаза XI: 4050 систем → Стена', p.key === 'wall' && p.num === 11 && p.roman === 'XI', JSON.stringify(p));
+assert('Фаза XI: 4050 систем → 2-я стена, 0/3', p.round === 2 && p.count === 0 && p.countMax === 3, JSON.stringify(p));
+p = phaseFor(5000);
+assert('Фаза XI: 5000 систем → Стена', p.key === 'wall', JSON.stringify(p));
+p = phaseFor(5400);
+assert('Фаза XI: 5400 систем → 1/3 нитей', p.key === 'wall' && p.count === 1 && p.countUnit === 'нитей', JSON.stringify(p));
+
 // ─── Прогресс кольца ───
 assert('Кольцо: 5 систем → 0.5 фазы VI', Math.abs(phaseFor(5).progress - 0.5) < 1e-9, String(phaseFor(5).progress));
 assert('Кольцо: 50 систем → 0 фазы VIII', Math.abs(phaseFor(50).progress) < 1e-9, String(phaseFor(50).progress));

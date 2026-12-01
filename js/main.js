@@ -579,7 +579,7 @@ function onPointerRelease(e) {
   if (pointers.size < 2) {
     const tapLock = (typeof eventTapLockActive === 'function' && eventTapLockActive());
     if (!tapLock && pinchZoomOutDetected && S.stage === 'galaxy' && (S.zoom || 1) < 0.3) {
-      const nextLevel = Math.max(0, galaxyLodLevel() - 1);
+      const nextLevel = Math.max(-2, galaxyLodLevel() - 1);
       if (nextLevel !== galaxyLodLevel()) {
         S.galaxyZoomLevel = nextLevel;
         S.galaxyManualLod = true;
@@ -767,7 +767,7 @@ function galaxyLodLevel() {
   if (typeof clampGalaxyLodForTotal === 'function') {
     return clampGalaxyLodForTotal(lvl, total);
   }
-  return Math.max(0, Math.min(4, lvl));
+  return Math.max(-2, Math.min(4, lvl));
 }
 function galaxyMacroInFocus(o) {
   const f = S.galaxyFocus;
@@ -871,14 +871,17 @@ function updateGalaxyZoomLod() {
   if (!isFinite(fit) || fit <= 0) return;
   const ratio = Math.max(0.01, (Number(S.zoom) || 1) / fit);
   const UP = [1.45, 2.4, 4.0, 6.4];
+  // Уровни -1/-2 (нить, стена) берут порог ближайшего обычного уровня:
+  // отрицательных порогов в таблице нет, иначе зум на них не срабатывал бы.
+  const upAt = function (i) { return UP[Math.min(3, Math.max(0, i))]; };
   let target = lvl;
   if (S.galaxyFocus) {
     const fz = Number(S.galaxyFocus.zoom) || fit;
     if (lvl > base && (Number(S.zoom) || 1) < fz * 0.72) target = lvl - 1;
     else if (lvl < 4 && (Number(S.zoom) || 1) > fz * 1.55) target = lvl + 1;
-  } else if (lvl < 4 && ratio > UP[lvl]) {
+  } else if (lvl < 4 && ratio > upAt(lvl)) {
     target = lvl + 1;
-  } else if (lvl > base && ratio < UP[lvl - 1] * 0.8) {
+  } else if (lvl > base && ratio < upAt(lvl - 1) * 0.8) {
     target = lvl - 1;
   }
   if (target !== lvl) applyGalaxyAutoLod(target, lvl);
@@ -922,7 +925,7 @@ function getGalaxyMacroGroups(total, level, now) {
 }
 
 function galaxyMacroLabel(obj, level) {
-  const lvl = Math.max(0, Math.min(3, Math.floor(Number(level) || 0)));
+  const lvl = Math.max(-2, Math.min(3, Math.floor(Number(level) || 0)));
   const base = (typeof galaxyMacroName === 'function')
     ? galaxyMacroName(lvl, obj.index)
     : (((typeof galaxyLodMeta === 'function' ? galaxyLodMeta(lvl) : null) || {}).label || 'Объект');
@@ -1552,6 +1555,9 @@ function galaxyChildCountLabel(kind, count) {
   const forms = kind === 'Скопление' ? ['скопление', 'скопления', 'скоплений']
     : kind === 'Туманность' ? ['туманность', 'туманности', 'туманностей']
     : kind === 'Созвездие' ? ['созвездие', 'созвездия', 'созвездий']
+    : kind === 'Сверхскопление' ? ['сверхскопление', 'сверхскопления', 'сверхскоплений']
+    : kind === 'Нить' ? ['нить', 'нити', 'нитей']
+    : kind === 'Стена' ? ['стена', 'стены', 'стен']
     : ['объект', 'объекта', 'объектов'];
   const n = Math.abs(Number(count) || 0);
   const tail = n % 100;
@@ -2095,7 +2101,9 @@ function updateHudChips() {
         const plural = kind === 'Туманность' ? 'Туманности'
           : kind === 'Созвездие' ? 'Созвездия'
           : kind === 'Скопление' ? 'Скопления'
-          : kind === 'Сверхскопление' ? 'Сверхскопления' : kind;
+          : kind === 'Сверхскопление' ? 'Сверхскопления'
+          : kind === 'Нить' ? 'Нити'
+          : kind === 'Стена' ? 'Стены' : kind;
         text += ' · ' + plural + ' · двойной тап — раскрыть';
         }
       } else if (S.galaxyFocus) {
