@@ -387,6 +387,200 @@ function stripEmptyForSave(data) {
   }
   return out;
 }
+// ═══════════════════════════════════════════════════════════════
+//  КОМПАКТНАЯ УПАКОВКА СЕЙВА (sp = 2)
+//
+//  iOS/Telegram WebView считает квоту localStorage в UTF-16:
+//  ~5 МБ = ~2.5 млн символов. JSON галактики на 2000+ систем весил
+//  ~1.4 КБ на систему (95% — визуальные поля планет) и упирался
+//  в квоту: покупки систем «не сохранялись». Здесь планеты пишутся
+//  массивами с короткими числами, поэтому объём падает в ~3.5 раза.
+//
+//  Совместимость: сейвы без sp читаются как есть (старый формат).
+//  speed пересчитывается из baseOrbitR, mass/diameter — из типа
+//  планеты, поэтому геймплей и внешний вид не меняются.
+// ═══════════════════════════════════════════════════════════════
+const SAVE_SYS_PACK = 2;
+const PACKED_PLANET_TYPES = ['rocky', 'superEarth', 'iceGiant', 'gasGiant', 'lava'];
+const PACKED_PLANET_KEYS = [
+  'type', 'angle', 'speed', 'baseOrbitR', 'orbitR', 'driftPhase',
+  'rotation', 'seed', 'forming', 'formUntil', 'mass', 'diameter',
+  'moons', 'precession', 'trueAnomaly'
+];
+
+function saveRound(v) {
+  const n = Number(v);
+  return isFinite(n) ? Math.round(n * 1e6) / 1e6 : 0;
+}
+
+function packedPlanetMass(type) {
+  return (typeof planetMass === 'function') ? planetMass(type) : 1;
+}
+
+function packedPlanetDiameter(type) {
+  return (typeof planetDiameter === 'function') ? planetDiameter(type) : 1;
+}
+
+// Планета → [typeIdx, baseOrbitR, angle, driftPhase, rotation, seed, extra?]
+function packPlanetForSave(p) {
+  if (!p || typeof p !== 'object' || Array.isArray(p)) return p;
+  const typeIdx = PACKED_PLANET_TYPES.indexOf(p.type);
+  const out = [
+    typeIdx >= 0 ? typeIdx : String(p.type || 'rocky'),
+    saveRound(p.baseOrbitR),
+    saveRound(p.angle),
+    saveRound(p.driftPhase),
+    saveRound(p.rotation),
+    saveRound(p.seed)
+  ];
+  const extra = {};
+  if (p.forming) {
+    extra.f = 1;
+    if (p.formUntil) extra.fu = Math.round(Number(p.formUntil) || 0);
+  }
+  if (Array.isArray(p.moons) && p.moons.length) extra.m = p.moons;
+  if (Number(p.precession)) extra.p = saveRound(p.precession);
+  if (Number(p.trueAnomaly)) extra.ta = saveRound(p.trueAnomaly);
+  if (Number(p.orbitR) && Number(p.orbitR) !== Number(p.baseOrbitR)) extra.o = saveRound(p.orbitR);
+  if (Number(p.mass) && Number(p.mass) !== packedPlanetMass(p.type)) extra.mass = saveRound(p.mass);
+  if (Number(p.diameter) && Number(p.diameter) !== packedPlanetDiameter(p.type)) extra.di = saveRound(p.diameter);
+  // Неизвестные поля не теряем (их могут добавлять будущие фичи).
+  for (const k in p) {
+    if (PACKED_PLANET_KEYS.indexOf(k) >= 0) continue;
+    extra[k] = p[k];
+  }
+  if (Object.keys(extra).length) out.push(extra);
+  return out;
+}
+
+function packedOrbitSpeed(orbitR) {
+  const r = Number(orbitR) || 90;
+  return 0.2 / Math.pow(r / 90, 1.5);
+}
+
+function unpackPlanetFromSave(p) {
+  if (!Array.isArray(p)) return p;
+  const type = (typeof p[0] === 'number')
+    ? (PACKED_PLANET_TYPES[p[0]] || 'rocky')
+    : String(p[0] || 'rocky');
+  const baseOrbitR = Number(p[1]) || 0;
+  const extra = (p[6] && typeof p[6] === 'object') ? p[6] : null;
+  const planet = {
+    type: type,
+    angle: Number(p[2]) || 0,
+    speed: packedOrbitSpeed(baseOrbitR),
+    baseOrbitR: baseOrbitR,
+    orbitR: baseOrbitR,
+    driftPhase: Number(p[3]) || 0,
+    rotation: Number(p[4]) || 0,
+    seed: Number(p[5]) || 0,
+    forming: false,
+    formUntil: 0,
+    mass: packedPlanetMass(type),
+    diameter: packedPlanetDiameter(type),
+    moons: [],
+    precession: 0,
+    trueAnomaly: 0
+  };
+  if (extra) {
+    if (extra.f) planet.forming = true;
+    if (extra.fu) planet.formUntil = Number(extra.fu) || 0;
+    if (Array.isArray(extra.m)) planet.moons = extra.m;
+    if (extra.p) planet.precession = Number(extra.p) || 0;
+    if (extra.ta) planet.trueAnomaly = Number(extra.ta) || 0;
+    if (extra.o) planet.orbitR = Number(extra.o) || baseOrbitR;
+    if (extra.mass) planet.mass = Number(extra.mass) || planet.mass;
+    if (extra.di) planet.diameter = Number(extra.di) || planet.diameter;
+    for (const k in extra) {
+      if (k === 'f' || k === 'fu' || k === 'm' || k === 'p' || k === 'ta' || k === 'o' || k === 'mass' || k === 'di') continue;
+      planet[k] = extra[k];
+    }
+  }
+  return planet;
+}
+
+function packSystemsForSave(list) {
+  if (!Array.isArray(list)) return list;
+  const out = new Array(list.length);
+  for (let i = 0; i < list.length; i++) {
+    const sys = list[i];
+    if (!sys || typeof sys !== 'object') { out[i] = sys; continue; }
+    const copy = {};
+    for (const k in sys) {
+      if (k === 'planets') continue;
+      copy[k] = sys[k];
+    }
+    if (Array.isArray(sys.planets)) copy.pl = sys.planets.map(packPlanetForSave);
+    out[i] = copy;
+  }
+  return out;
+}
+
+function unpackSystemsFromSave(list) {
+  if (!Array.isArray(list)) return list;
+  const out = new Array(list.length);
+  for (let i = 0; i < list.length; i++) {
+    const sys = list[i];
+    if (!sys || typeof sys !== 'object' || !Object.prototype.hasOwnProperty.call(sys, 'pl')) {
+      out[i] = sys;
+      continue;
+    }
+    const copy = {};
+    for (const k in sys) {
+      if (k === 'pl') continue;
+      copy[k] = sys[k];
+    }
+    copy.planets = Array.isArray(sys.pl) ? sys.pl.map(unpackPlanetFromSave) : [];
+    out[i] = copy;
+  }
+  return out;
+}
+
+function packSavePayload(payload) {
+  if (!payload || typeof payload !== 'object') return payload;
+  const out = {};
+  for (const k in payload) out[k] = payload[k];
+  out.sp = SAVE_SYS_PACK;
+  if (Array.isArray(payload.otherSystems)) out.otherSystems = packSystemsForSave(payload.otherSystems);
+  if (Array.isArray(payload.planets)) out.planets = payload.planets.map(packPlanetForSave);
+  return out;
+}
+
+function unpackSavePayload(payload) {
+  if (!payload || typeof payload !== 'object') return payload;
+  if (Number(payload.sp) !== SAVE_SYS_PACK) return payload;
+  if (Array.isArray(payload.otherSystems)) payload.otherSystems = unpackSystemsFromSave(payload.otherSystems);
+  if (Array.isArray(payload.planets)) payload.planets = payload.planets.map(unpackPlanetFromSave);
+  delete payload.sp;
+  return payload;
+}
+
+// Запись в localStorage с «лестницей» освобождения места: сначала
+// пробуем как есть, потом жертвуем резервной копией, потом логами.
+// Прогресс игрока важнее диагностики.
+function writeLocalSavePayload(packedPayload) {
+  let text;
+  try { text = JSON.stringify(packedPayload); }
+  catch (e) { return { ok: false, error: e, bytes: 0 }; }
+  const attempts = [
+    null,
+    ['accretion_local_backup'],
+    ['accretion_debug_log_prev_v1', 'accretion_debug_log_v1']
+  ];
+  let lastErr = null;
+  for (let a = 0; a < attempts.length; a++) {
+    if (attempts[a]) {
+      for (let i = 0; i < attempts[a].length; i++) {
+        try { localStorage.removeItem(attempts[a][i]); } catch (e) { /* ignore */ }
+      }
+    }
+    try {
+      localStorage.setItem(SAVE_KEY, text);
+      return { ok: true, attempt: a, bytes: text.length };
+    } catch (e) { lastErr = e; }
+  }
+  return { ok: false, error: lastErr, bytes: text.length };
+}
 
 function saveGame(opts) {
   if (isResetting) return false;
@@ -486,22 +680,23 @@ function saveGame(opts) {
     // ★ Снимок живого состояния: если localStorage переполнен (iOS WebView,
     //   галактика на тысячи систем), облако всё равно получит свежий S.
     if (typeof window !== 'undefined') window.__lastSaveSnapshot = payload;
-    localStorage.setItem(SAVE_KEY, JSON.stringify(payload));
-  } catch (e) {
-    // ★ Квота: освобождаем локальный бэкап и пробуем ещё раз.
-    let retried = false;
-    if (payload) {
-      try {
-        localStorage.removeItem('accretion_local_backup');
-        localStorage.setItem(SAVE_KEY, JSON.stringify(payload));
-        retried = true;
-        console.warn('[Save] локальная запись: освободили резервную копию, сейв записан');
-      } catch (e2) { /* места всё равно нет */ }
-    }
-    if (!retried) {
+    // ★ Пишем компактную версию (sp=2): объём падает в ~3.5 раза,
+    //   поэтому 2000+ систем влезают в квоту iOS WebView.
+    const writeRes = writeLocalSavePayload(packSavePayload(payload));
+    if (!writeRes.ok) {
       ok = false;
-      console.error('[Save] локальный сейв НЕ записан (квота localStorage):', e);
+      console.error('[Save] локальный сейв НЕ записан (квота localStorage):', writeRes.error);
+      if (typeof toast === 'function' &&
+          (!window.__saveQuotaToastAt || Date.now() - window.__saveQuotaToastAt > 300000)) {
+        window.__saveQuotaToastAt = Date.now();
+        toast('⚠️ Прогресс не сохраняется', 'Памяти приложения не хватает. Закройте лишние вкладки и перезайдите в игру.');
+      }
+    } else if (writeRes.attempt > 0) {
+      console.warn('[Save] сейв записан после освобождения места (попытка ' + writeRes.attempt + '), ' + writeRes.bytes + ' символов');
     }
+  } catch (e) {
+    ok = false;
+    console.error('[Save] ошибка сборки сейва:', e);
   }
 
   // ★ Локальные изменения ещё не подтверждены сервером. Если save упадёт,
@@ -526,6 +721,8 @@ function loadGame(localDataOverride) {
       if (!raw) return;
       data = JSON.parse(raw);
     }
+    // ★ Разворачиваем компактный формат (sp=2) обратно в обычные объекты.
+    if (data && typeof data === 'object') data = unpackSavePayload(data);
     Object.assign(S, data);
 
     // ★ Санити lastTick: битые часы / старый сейв / восстановление бэкапа

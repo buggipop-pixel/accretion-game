@@ -332,24 +332,42 @@ function isResetInProgress() {
   }
 }
 
+// ★ Локальный сейв может быть в компактном формате (sp=2, state.js).
+// Перед любым использованием в облачной логике разворачиваем его.
+function unpackLocalSavePayload(data) {
+  try {
+    return (typeof unpackSavePayload === 'function') ? unpackSavePayload(data) : data;
+  } catch (e) {
+    return data;
+  }
+}
+
 function readLocalSave() {
   try {
     const raw = localStorage.getItem(getSaveKey());
-    return raw ? JSON.parse(raw) : null;
+    return raw ? unpackLocalSavePayload(JSON.parse(raw)) : null;
   } catch (e) {
     return null;
   }
 }
 
 function writeLocalSave(data) {
+  // ★ Тот же компактный формат, что и в state.js (sp=2): экономит квоту iOS WebView.
+  let text;
   try {
-    localStorage.setItem(getSaveKey(), JSON.stringify(data));
+    const packed = (typeof packSavePayload === 'function') ? packSavePayload(data) : data;
+    text = JSON.stringify(packed);
+  } catch (e) {
+    return false;
+  }
+  try {
+    localStorage.setItem(getSaveKey(), text);
     return true;
   } catch (e) {
     // ★ Квота WebView (iOS ~5 МБ): освобождаем бэкап и пробуем ещё раз.
     try {
       localStorage.removeItem(CLOUD_BACKUP_KEY);
-      localStorage.setItem(getSaveKey(), JSON.stringify(data));
+      localStorage.setItem(getSaveKey(), text);
       return true;
     } catch (e2) {
       console.warn('[cloudsave] не удалось записать локальный сейв', e);
@@ -2003,7 +2021,7 @@ function restoreLocalBackup() {
   try {
     const raw = localStorage.getItem(CLOUD_BACKUP_KEY);
     if (!raw) return false;
-    data = JSON.parse(raw);
+    data = unpackLocalSavePayload(JSON.parse(raw));
   } catch (e) {
     return false;
   }
