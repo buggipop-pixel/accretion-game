@@ -97,34 +97,36 @@ try { console.log('[CloudSave] API base:', CLOUD_API); } catch (e) { /* ignore *
 
 // ═══════════════════════════════════════════════════════════════
 //  ГЛАВНЫЙ ВЫКЛЮЧАТЕЛЬ ОБЛАКА
-//  Сервер исчерпал месячный лимит Upstash, поэтому прогресс пока
-//  сохраняется ТОЛЬКО локально: без синхронизации, присутствия,
-//  отчётов о кликах/наградах и пушей на сервер. Локальный сейв
-//  (state.js) и автосейв каждые 4 с продолжают работать как раньше.
-//  Когда лимит восстановят: CLOUD_ENABLED = true + деплой.
-//  Для отладки можно включить без правки кода:
-//    localStorage.setItem('accretion_cloud_enabled', '1')
+//  По умолчанию облако ВКЛЮЧЕНО: сейв, присутствие, отчёты о
+//  кликах/наградах и пуши работают. Отключить можно без правки кода:
+//    window.__CLOUD_ENABLED__ = false  (до загрузки cloudsave.js)
+//    localStorage.setItem('accretion_cloud_enabled', '0')
+//  При выключенном облаке локальный сейв (state.js) продолжает работать —
+//  игра остаётся полностью проходимой офлайн.
 // ═══════════════════════════════════════════════════════════════
 const CLOUD_ENABLED = (function () {
   try {
     if (typeof window !== 'undefined') {
-      if (window.__CLOUD_ENABLED__ === true) return true;
+      // ★ Явный рантайм-выключатель важнее localStorage: им пользуются тесты.
       if (window.__CLOUD_ENABLED__ === false) return false;
+      if (window.__CLOUD_ENABLED__ === true) return true;
     }
-    if (localStorage.getItem('accretion_cloud_enabled') === '1') return true;
+    // ★ '0' — осознанный opt-out. Любое другое (или пусто) — облако включено.
+    if (localStorage.getItem('accretion_cloud_enabled') === '0') return false;
   } catch (e) { /* localStorage недоступен */ }
-  return false;
+  return true;
 })();
 
 // Автосинхронизация при старте и автосохранение в облако
 const CLOUD_AUTOSYNC = true;
 // ★ Квота Upstash: каждый save = чтение старого сейва + запись нового
-//   (десятки-сотни КБ). На free-тарифе (10 GB трафика) частый автосейв
-//   выжигает лимит за неделю, поэтому интервал поднят до 2 минут.
-const CLOUD_AUTOSAVE_MS = 2 * 60 * 1000;
+//   (десятки-сотни КБ, после сжатия — в разы меньше). 45 секунд —
+//   компромисс: ~80 сохранений в час, что вдвое ниже серверного
+//   лимита 300/час, и при этом прогресс почти не теряется.
+const CLOUD_AUTOSAVE_MS = 45 * 1000;
 // Сервер принимает не чаще 1 save / 5 c и не больше 300 в час.
-// 25 c — максимум 144 сохранения в час, поэтому 429 не появляется.
-const CLOUD_SAVE_MIN_INTERVAL_MS = 25000;
+// 15 c — максимум 240 сохранений в час, поэтому 429 не появляется.
+const CLOUD_SAVE_MIN_INTERVAL_MS = 15000;
 const CLOUD_SYNC_FLAG = 'accretion_cloud_synced';
 const CLOUD_RESET_FLAG = 'accretion_reset_pending';
 const CLOUD_VER_KEY = 'accretion_cloud_version';
@@ -351,6 +353,11 @@ function readLocalSave() {
   }
 }
 
+// ★ Жёсткий потолок локального сейва. 2000+ систем в компактном формате —
+// ~0.5 млн символов, поэтому 4 млн — запас на экстремальную галактику и
+// защита от «раздутого» сейва, который точно не влезет в квоту iOS WebView.
+const CLOUD_LOCAL_SAVE_MAX_CHARS = 4 * 1024 * 1024;
+
 function writeLocalSave(data) {
   // ★ Тот же компактный формат, что и в state.js (sp=2): экономит квоту iOS WebView.
   let text;
@@ -360,17 +367,42 @@ function writeLocalSave(data) {
   } catch (e) {
     return false;
   }
-  try {
+
+  if (text.length > CLOUD_LOCAL_SAVE_MAX_CHARS) {
+    // Не отказываемся от записи (потеря прогресса хуже), но заранее
+    // освобождаем место и пишем в лог реальный размер.
+    console.warn('[cloudsave] сейв больше потолка localStorage: ' +
+      text.length + ' > ' + CLOUD_LOCAL_SAVE_MAX_CHARS + ' символов');
+  }
+
+  function tryWrite() {
     localStorage.setItem(getSaveKey(), text);
+  }
+
+  function freeEmergencySpace() {
+    // ★ Квота WebView (iOS ~5 МБ): жертвуем бэкап и тяжёлые логи.
+    //   Это НЕ часть сейва — прогресс не страдает.
+    try { localStorage.removeItem(CLOUD_BACKUP_KEY); } catch (e) { /* ignore */ }
+    try { localStorage.removeItem('accretion_debug_log_v1'); } catch (e) { /* ignore */ }
+    try { localStorage.removeItem('accretion_debug_log_prev_v1'); } catch (e) { /* ignore */ }
+  }
+
+  if (text.length > CLOUD_LOCAL_SAVE_MAX_CHARS) freeEmergencySpace();
+
+  try {
+    tryWrite();
     return true;
   } catch (e) {
-    // ★ Квота WebView (iOS ~5 МБ): освобождаем бэкап и пробуем ещё раз.
     try {
-      localStorage.removeItem(CLOUD_BACKUP_KEY);
-      localStorage.setItem(getSaveKey(), text);
+      freeEmergencySpace();
+      tryWrite();
+      console.warn('[cloudsave] сейв записан после освобождения места');
       return true;
     } catch (e2) {
-      console.warn('[cloudsave] не удалось записать локальный сейв', e);
+      // ★ Старое значение в localStorage осталось нетронутым: setItem
+      //   атомарен даже при QuotaExceededError, поэтому сейв не повреждён.
+      console.warn('[cloudsave] не удалось записать локальный сейв (' +
+        text.length + ' символов):', (e2 && e2.message) || e2);
       return false;
     }
   }

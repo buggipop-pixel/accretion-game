@@ -20,7 +20,7 @@ function assert(name, cond, extra) {
   const { auditWallet } = await import('../lib/wallet.js');
   const {
     createFraudAlert, mergeFraudAlerts, alertsFromRecord, summarizeFraudAlerts,
-    FRAUD_ALERT_HISTORY_LIMIT,
+    FRAUD_ALERT_HISTORY_LIMIT, describeGain, gainEvidence, formatAmount,
   } = await import('../lib/fraud-alerts.js');
 
   console.log('========================================');
@@ -107,7 +107,55 @@ function assert(name, cond, extra) {
     }
     assert('История ограничена лимитом', rec.alerts.length === FRAUD_ALERT_HISTORY_LIMIT, rec.alerts.length);
   }
+  // ── 5б. Новые оповещения — с числами и понятной фразой ──────
+  {
+    // Пример из жалобы: мог заработать 4.2 млн/ч, а «заработал» 412 млн.
+    const input = {
+      field: 'dust', expectedPerHour: 4200000, actualGain: 412000000,
+      windowMs: 3600000, legitimate: 'пассивный доход',
+    };
+    const text = describeGain(input);
+    assert('Фраза содержит «мог получить»', text.indexOf('мог получить максимум') >= 0, text);
+    assert('Фраза содержит обе суммы в млн', text.indexOf('4.2 млн') >= 0 && text.indexOf('412 млн') >= 0, text);
+    assert('Фраза содержит доход в час', text.indexOf('4.2 млн ✦/ч') >= 0, text);
+    assert('Фраза содержит кратность', /в 98\.\d+× больше/.test(text), text);
 
+    const q = gainEvidence(input);
+    assert('evidence: поле и подпись', q.field === 'dust' && q.label === 'пыль');
+    assert('evidence: expectedPerHour', q.expectedPerHour === 4200000);
+    assert('evidence: actualGain', q.actualGain === 412000000);
+    assert('evidence: окно в мс', q.windowMs === 3600000);
+    assert('evidence: ratio > 90', q.ratio > 90, String(q.ratio));
+    assert('evidence: delta = превышение', q.delta === 412000000 - 4200000);
+
+    assert('formatAmount: млн', formatAmount(4200000) === '4.2 млн');
+    assert('formatAmount: тыс.', formatAmount(42000) === '42 тыс.');
+
+    // createFraudAlert досчитывает ratio/delta для ручных/старых записей.
+    const normalized = createFraudAlert({
+      code: 'wallet_unearned_gain',
+      evidence: { expectedPerHour: 100, actualGain: 500, windowMs: 3600000, field: 'dust' },
+    });
+    assert('Нормализация evidence: ratio', normalized.evidence.ratio === 5, String(normalized.evidence.ratio));
+    assert('Нормализация evidence: delta', normalized.evidence.delta === 400);
+    assert('Нормализация evidence: label', normalized.evidence.label === 'пыль');
+  }
+
+  // ── 5в. Старый wallet_clamp больше не «чёрный ящик» ─────────
+  {
+    const old = alertsFromRecord({ flags: ['wallet_clamp:civLevel'], at: 5000 });
+    assert('wallet_clamp: запись создана', old.length === 1);
+    assert('wallet_clamp: причина объясняет отсутствие чисел',
+      old[0].reason.indexOf('Старая запись без чисел') >= 0, old[0].reason);
+    assert('wallet_clamp: причина без старой формулировки',
+      old[0].reason.indexOf('Старое оповещение о расхождении баланса') === -1);
+    assert('wallet_clamp: поле civLevel сохранено',
+      old[0].fields.length === 1 && old[0].fields[0].field === 'civLevel');
+    assert('wallet_clamp: evidence помечен как legacy',
+      old[0].evidence.legacy === true && old[0].evidence.legacyFlag === 'wallet_clamp:civLevel');
+    assert('wallet_clamp: способ описывает легальный источник',
+      old[0].method.indexOf('Легально') >= 0, old[0].method);
+  }
   console.log('========================================');
   console.log(`ИТОГО: Пройдено ${passed}, Провалено ${failed}`);
   if (failed > 0) process.exitCode = 1;

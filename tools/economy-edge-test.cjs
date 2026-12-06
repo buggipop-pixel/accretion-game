@@ -249,9 +249,8 @@ assert('оборона дорожает вместе с доходом', defRich
 assert('оборона ур.5 дороже ур.3', w.defenseActivationCost(5) > w.defenseActivationCost(3));
 
 console.log('\n─── 11. Динамические цены: верфь ───');
-assert('верфь: перехватчик не ниже базовой', w.fleetShipPrice('interceptor') >= 500, w.fleetShipPrice('interceptor'));
-assert('верфь: дредноут >= базовой', w.fleetShipPrice('dreadnought') >= 8000, w.fleetShipPrice('dreadnought'));
-assert('верфь: дредноут дороже перехватчика', w.fleetShipPrice('dreadnought') > w.fleetShipPrice('interceptor'));
+assert('верфь: дредноут не ниже базовой цены', w.fleetShipPrice('dreadnought') >= 8000, w.fleetShipPrice('dreadnought'));
+assert('верфь: бывших кораблей больше нет', w.fleetShipPrice('interceptor') === 0 && w.fleetShipPrice('cruiser') === 0);
 assert('верфь: неизвестный корабль = 0', w.fleetShipPrice('nope') === 0);
 
 console.log('\n─── 12. Содержание флота ───');

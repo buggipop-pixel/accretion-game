@@ -165,6 +165,22 @@ assert('Объём сейва меньше исходного минимум в 
   rawStored.length * 2.5 < fullRaw.length,
   'full=' + fullRaw.length + ' stored=' + rawStored.length + ' (×' + (fullRaw.length / rawStored.length).toFixed(2) + ')');
 assert('При 2000 систем сейв влезает в 2.5 млн символов', rawStored.length < 2500000, String(rawStored.length));
+// ─── Повторные сейвы не раздувают хранилище ──────────────────
+// ★ Один игрок = один ключ сейва: повторная запись перезаписывает его,
+//   а не добавляет версии/бэкапы.
+const keysAfterFirstSave = Object.keys(storage).length;
+const charsAfterFirstSave = storageChars();
+saveGame();
+saveGame();
+saveGame();
+assert('Повторные сейвы: число ключей не растёт',
+  Object.keys(storage).length === keysAfterFirstSave,
+  keysAfterFirstSave + ' → ' + Object.keys(storage).length);
+assert('Повторные сейвы: объём localStorage не растёт',
+  storageChars() <= charsAfterFirstSave + 64,
+  charsAfterFirstSave + ' → ' + storageChars());
+assert('Повторные сейвы: сейв на месте после перезаписи',
+  !!storage['accretion_v17'] && JSON.parse(storage['accretion_v17']).otherSystems.length === 2000);
 
 // ─── Загрузка: системы и планеты восстановлены ─────────────────
 S.otherSystems = [];

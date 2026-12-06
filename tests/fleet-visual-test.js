@@ -125,7 +125,7 @@ function prepare(g) {
   S.dustTotal = 1e9;
   S.invasionDebuff = { pct: 0, until: 0 };
   S.invasionWaveApplied = null;
-  S.fleet = { interceptor: 0, cruiser: 0, dreadnought: 0 };
+  S.fleet = { dreadnought: 0 };
   S.fleetActive = false;
   S.invasions = [];
   S.lastInvasionCheck = Date.now();
@@ -157,7 +157,7 @@ function testFleetTravelAndCombat() {
   const g = createGame();
   const S = prepare(g);
   setDefense(S, 5);
-  S.fleet = { interceptor: 10, cruiser: 0, dreadnought: 0 };
+  S.fleet = { dreadnought: 4 };
   S.fleetActive = true;
   S.invasions = [makeInvasion(g, 3)];
   // Детерминированный бой: случайная сила эскадры не должна делать тест флаки.
@@ -201,7 +201,7 @@ function testFleetVisibleOnDeepZoom() {
   S.stage = 'galaxy';
   S.zoom = 0.004;
   S.totalSystemsCreated = 900;
-  S.fleet = { interceptor: 5, cruiser: 0, dreadnought: 0 };
+  S.fleet = { dreadnought: 5 };
   S.fleetActive = true;
 
   const r = g.fleetDrawRadius(5, 0.004, 'galaxy');
@@ -219,7 +219,7 @@ function testFleetDeactivatesWithDefense() {
   const S = prepare(g);
   setDefense(S, 5, true); // истекла
   S.fleetActive = true;
-  S.fleet = { interceptor: 5, cruiser: 0, dreadnought: 0 };
+  S.fleet = { dreadnought: 5 };
   g.tickFleet(1, 1);
   assert('Флот: при истёкшей обороне не летит и не воюет', g.FLEET_VIS.phase === 'idle');
 }
@@ -227,17 +227,21 @@ function testFleetDeactivatesWithDefense() {
 function testShipCosts() {
   const g = createGame();
   const S = prepare(g);
-  S.metalAmount = 10000; S.energy = 10000; S.civLevel = 100;
+  S.metalAmount = 1e9; S.energy = 1e9; S.civLevel = 1000;
 
-  g.buyShip('interceptor', 1);
-  assert('Верфь: перехватчик стоит металлы', S.metalAmount === 9500);
-  assert('Верфь: перехватчик стоит энергию', S.energy === 9000);
-  assert('Верфь: перехватчик стоит цив', S.civLevel === 95);
-  assert('Верфь: корабль куплен', g.shipCount ? g.shipCount('interceptor') : S.fleet.interceptor === 1);
+  // ★ Динамическая цена: считаем её через функцию игры, а не хардкодом.
+  const price = g.fleetShipPrice('dreadnought');
+  const m0 = S.metalAmount, e0 = S.energy, c0 = S.civLevel;
+  g.buyShip('dreadnought', 1);
+  assert('Верфь: дредноут стоит металлы', S.metalAmount === m0 - price, 'price=' + price);
+  assert('Верфь: дредноут стоит энергию', S.energy === e0 - 16000);
+  assert('Верфь: дредноут стоит цив', S.civLevel === c0 - 80);
+  assert('Верфь: корабль куплен', S.fleet.dreadnought === 1, String(S.fleet.dreadnought));
 
   S.civLevel = 0;
-  g.buyShip('interceptor', 1);
-  assert('Верфь: без цив покупка блокируется', S.fleet.interceptor === 1 && S.metalAmount === 9500);
+  const m1 = S.metalAmount;
+  g.buyShip('dreadnought', 1);
+  assert('Верфь: без цив покупка блокируется', S.fleet.dreadnought === 1 && S.metalAmount === m1);
 }
 
 function testAllResourceTheft() {
@@ -350,7 +354,7 @@ function testFleetShotVisuals() {
   const g = createGame();
   const S = prepare(g);
   setDefense(S, 5);
-  S.fleet = { interceptor: 1, cruiser: 0, dreadnought: 0 };
+  S.fleet = { dreadnought: 1 };
   S.fleetActive = true;
   S.invasions = [makeInvasion(g, 3)];
   g.FLEET_VIS.phase = 'fight';

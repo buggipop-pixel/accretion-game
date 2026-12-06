@@ -458,8 +458,8 @@ window.fleetShipPrice = fleetShipPrice;
 
 // ─── Содержание активного флота ─────────────────────────────────
 // ★ Флот больше не бесплатен: пока он включён, металл уходит постоянно.
-//   Вес: перехватчик 1, крейсер 3, дредноут 8.
-const FLEET_POWER = { interceptor: 1, cruiser: 3, dreadnought: 8 };
+//   Вес: у дредноута 8 (единственный корабль Верфи).
+const FLEET_POWER = { dreadnought: 8 };
 
 function fleetUpkeepShare(forceActive) {
   if (!forceActive && (typeof isFleetActive !== 'function' || !isFleetActive())) return 0;
@@ -1012,9 +1012,13 @@ function fleetRepelChance(now) {
 
 // Итоговый шанс отбить вторжение (доля 0..1).
 // Уровни + флот не более 80%; премиум-щит даёт гарантированные 100%.
+// Итоговый шанс отбить вторжение (доля 0..1).
+// Уровни + флот не более 80%; премиум-щит даёт гарантированные 100%
+// и на вторжения, и на события; щит обороны — только 100% на вторжения.
 function invasionRepelChance(now) {
   now = now || Date.now();
   if ((typeof isShieldActive === 'function') ? isShieldActive(now) : (S.shieldUntil && S.shieldUntil > now)) return 1;
+  if (typeof isDefenseShieldActive === 'function' && isDefenseShieldActive(now)) return 1;
   const totalCap = Number(INVASION_CFG.repelTotalCap) || 0.80;
   const base = Math.min(totalCap, defenseRepelChance(now) + fleetRepelChance(now));
   return Math.max(0, Math.min(1, base - calcExpeditionPenalty()));
@@ -1163,9 +1167,15 @@ function simulateOfflineInvasions(elapsedSec, out) {
   // ★ Щит защищает ровно то время, которое покрывает. Раньше щит,
   //   действовавший хотя бы минуту из всей ночи, отменял ВСЕ атаки.
   const startMs = now - totalMs;
-  const shieldUntil = Math.max(0, Number(S.shieldUntil) || 0);
+  // ★ Офлайн-симуляция считает ТОЛЬКО вторжения, поэтому здесь годится
+  //   и премиум-щит, и щит обороны; события для них не считаются.
+  const shieldUntil = Math.max(
+    Math.max(0, Number(S.shieldUntil) || 0),
+    Math.max(0, Number(S.defenseShieldUntil) || 0)
+  );
   const protectedMs = Math.max(0, Math.min(now, shieldUntil) - startMs);
   out.shieldProtected = protectedMs > 0;
+  out.defenseShieldProtected = Math.max(0, Number(S.defenseShieldUntil) || 0) > startMs;
   const unprotectedMs = totalMs - Math.min(totalMs, protectedMs);
   if (unprotectedMs < 30 * 1000) { out.invasionAttacks = 0; return; }
 

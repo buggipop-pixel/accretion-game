@@ -248,9 +248,120 @@ window.addEventListener('orientationchange', function() {
 
 // ─── Камера ─────────────────────────────────────────────────────
 function applyZoom(factor) {
-  S.zoom = clampZoom((S.zoom || 1) * factor);
+  const k = clampZoom((S.zoom || 1) * factor);
+  S.zoom = k;
+  S.zoomTarget = k;
+  S.zoomSeen = k;
+  S.zoomAnchorX = null;
+  S.zoomAnchorY = null;
 }
 window.applyZoom = applyZoom;
+
+// ★ Плавный зум. S.zoomTarget — цель, S.zoom — текущее значение кадра.
+//   Каждый кадр зум экспоненциально догоняет цель, а панорама
+//   пересчитывается так, чтобы опорная точка оставалась на месте.
+const ZOOM_EASE_TAU = 0.08;
+
+let _prmMedia = null;
+let _prmCheckedAt = 0;
+function prefersReducedMotion() {
+  try {
+    const stamp = Date.now();
+    // Кэш на 5 с: функции вызывается в каждом кадре.
+    if (_prmMedia && stamp - _prmCheckedAt < 5000) return !!_prmMedia.matches;
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+    _prmMedia = window.matchMedia('(prefers-reduced-motion: reduce)');
+    _prmCheckedAt = stamp;
+    return !!(_prmMedia && _prmMedia.matches);
+  } catch (e) { return false; }
+}
+window.prefersReducedMotion = prefersReducedMotion;
+
+// Классический easeInOutCubic для твинов камеры/drill.
+function easeInOutCubic(p) {
+  const t = Math.max(0, Math.min(1, Number(p) || 0));
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
+// deltaMode: 0 — пиксели, 1 — строки (×16), 2 — страницы (×высота холста).
+function normalizeWheelDelta(e) {
+  const mode = Number(e && e.deltaMode) || 0;
+  let dy = Number(e && e.deltaY) || 0;
+  if (mode === 1) dy *= 16;
+  else if (mode === 2) dy *= ((typeof H === 'number' && H > 0) ? H : (window.innerHeight || 800));
+  return dy;
+}
+
+// Зум к экранной точке: S.zoomTarget двигается, S.zoom догоняет в кадре.
+// Панорама хранится относительно центра экрана, опора тоже.
+// Событийный коэффициент ограничен [0.8, 1.25] от текущей цели.
+function zoomTowardPoint(deltaRatio, anchorX, anchorY) {
+  const base = (isFinite(Number(S.zoomTarget)) && Number(S.zoomTarget) > 0)
+    ? Number(S.zoomTarget)
+    : (Number(S.zoom) || 1);
+  let ratio = Number(deltaRatio);
+  if (!isFinite(ratio) || ratio <= 0) return;
+  ratio = Math.max(0.8, Math.min(1.25, ratio));
+  S.zoomTarget = clampZoom(base * ratio);
+  S.zoomAnchorX = (Number(anchorX) || 0) - cx;
+  S.zoomAnchorY = (Number(anchorY) || 0) - cy;
+}
+
+// Один кадр сглаживания камеры. Твин drill сам двигает S.zoom и обходит easing.
+function applyCameraZoomEasing(dt) {
+  const zoom = Number(S.zoom);
+  if (!isFinite(zoom) || zoom <= 0) {
+    S.zoom = clampZoom(1);
+    S.zoomTarget = S.zoom;
+    S.zoomSeen = S.zoom;
+    return;
+  }
+  if (!isFinite(Number(S.zoomTarget)) || Number(S.zoomTarget) <= 0) S.zoomTarget = zoom;
+  // Внешняя запись S.zoom (твин, смена стадии, загрузка сейва) — новая цель.
+  if (typeof S.zoomSeen === 'number' && isFinite(S.zoomSeen) && Math.abs(zoom - S.zoomSeen) > 1e-9) {
+    S.zoomTarget = zoom;
+  }
+  if (S.vis && S.vis.macroDrill) {
+    S.zoomTarget = zoom;
+    S.zoomSeen = zoom;
+    return;
+  }
+  const target = clampZoom(S.zoomTarget);
+  S.zoomTarget = target;
+  const eps = Math.max(1e-9, zoom * 0.0005);
+  if (Math.abs(target - zoom) <= eps) {
+    S.zoom = target;
+    S.zoomSeen = target;
+    S.zoomAnchorX = null;
+    S.zoomAnchorY = null;
+    return;
+  }
+  const dtSafe = (isFinite(dt) && dt > 0) ? dt : 0;
+  const f = prefersReducedMotion() ? 1 : (1 - Math.exp(-dtSafe / ZOOM_EASE_TAU));
+  let k1 = zoom + (target - zoom) * f;
+  k1 = clampZoom(k1);
+  if (Math.abs(target - k1) <= Math.max(1e-9, target * 0.0005)) k1 = target;
+  const r = k1 / zoom;
+  const pinch = S.zoomPinch;
+  if (pinch && pinch.active && (Number(pinch.k0) || 0) > 0) {
+    // Жест: панорама считается от старта жеста (без накопления ошибки).
+    const k0 = Number(pinch.k0) || zoom;
+    const midX = Number(pinch.midX) || 0;
+    const midY = Number(pinch.midY) || 0;
+    const mid0X = Number(pinch.mid0X) || 0;
+    const mid0Y = Number(pinch.mid0Y) || 0;
+    S.panX = (midX - cx) - ((mid0X - cx) - (Number(pinch.pan0X) || 0)) * (k1 / k0);
+    S.panY = (midY - cy) - ((mid0Y - cy) - (Number(pinch.pan0Y) || 0)) * (k1 / k0);
+  } else if (typeof S.zoomAnchorX === 'number' && isFinite(S.zoomAnchorX) &&
+             typeof S.zoomAnchorY === 'number' && isFinite(S.zoomAnchorY)) {
+    const ax = S.zoomAnchorX, ay = S.zoomAnchorY;
+    S.panX = ax - (ax - (Number(S.panX) || 0)) * r;
+    S.panY = ay - (ay - (Number(S.panY) || 0)) * r;
+  }
+  S.zoom = k1;
+  S.zoomSeen = k1;
+}
+window.applyCameraZoomEasing = applyCameraZoomEasing;
 
 // ★ Пределы зума зависят от фазы. В галактике нужно увидеть ВСЮ карту,
 // поэтому минимальный зум считается по реальному радиусу скопления.
@@ -297,6 +408,9 @@ window.toggleFullscreen = toggleFullscreen;
 function sanitizeView() {
   if (!isFinite(S.zoom) || S.zoom <= 0) S.zoom = 1;
   S.zoom = clampZoom(S.zoom);
+  // ★ Цель зума тоже чистим: битые сейвы не должны ломать easing.
+  if (!isFinite(Number(S.zoomTarget)) || Number(S.zoomTarget) <= 0) S.zoomTarget = S.zoom;
+  else S.zoomTarget = clampZoom(S.zoomTarget);
   if (!isFinite(S.panX)) S.panX = 0;
   if (!isFinite(S.panY)) S.panY = 0;
   if (!isFinite(S.rotation)) S.rotation = 0;
@@ -319,7 +433,7 @@ function rotateCamera(delta) {
 }
 window.rotateCamera = rotateCamera;
 
-// ─── Wheel (зум колесиком) ──────────────────────────────────────
+// ─── Wheel (зум колесиком, к курсору) ────────────────────────────
 canvas.addEventListener('wheel', function(e) {
   e.preventDefault();
   // ★ Тап-событие: цель должна оставаться под пальцем — колесо не зумит.
@@ -328,7 +442,9 @@ canvas.addEventListener('wheel', function(e) {
     (Math.abs(e.deltaY) >= 90 && Math.abs(e.deltaX) < 1);
 
   if (isMouseWheel) {
-    applyZoom(e.ctrlKey ? Math.exp(-e.deltaY * 0.01) : (e.deltaY > 0 ? 0.90 : 1.11));
+    const pos = getPointerPos(e);
+    const dy = normalizeWheelDelta(e);
+    zoomTowardPoint(Math.exp(-dy * 0.0018), pos.x, pos.y);
     return;
   }
 
@@ -337,7 +453,9 @@ canvas.addEventListener('wheel', function(e) {
       S.panX = (S.panX || 0) - e.deltaX;
       S.panY = (S.panY || 0) - e.deltaY;
     } else {
-      applyZoom(e.deltaY > 0 ? 0.92 : 1.08);
+      const pos = getPointerPos(e);
+      const dy = normalizeWheelDelta(e);
+      zoomTowardPoint(Math.exp(-dy * 0.0018), pos.x, pos.y);
     }
   }
 }, { passive: false });
@@ -354,6 +472,7 @@ let pinchStartDist = 0;
 let pinchZoomOutDetected = false;
 let pinchStartZoom = 1;
 let pinchStartAngle = 0;
+let pinchStartPanX = 0, pinchStartPanY = 0;
 let pinchStartRotation = 0;
 let panStartX = 0, panStartY = 0;
 let panStartPanX = 0, panStartPanY = 0;
@@ -404,6 +523,24 @@ canvas.addEventListener('pointerdown', function(e) {
     pinchStartZoom = S.zoom || 1;
     pinchStartAngle = Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x);
     pinchStartRotation = S.rotation || 0;
+    // ★ Стартовые значения жеста: зум и панорама считаются от них,
+    //   поэтому ошибка не накапливается от кадра к кадру.
+    const rect = canvas.getBoundingClientRect();
+    const midX = (pts[0].x + pts[1].x) / 2 - (rect.left || 0);
+    const midY = (pts[0].y + pts[1].y) / 2 - (rect.top || 0);
+    S.zoomPinch = {
+      active: true,
+      k0: pinchStartZoom,
+      pan0X: S.panX || 0,
+      pan0Y: S.panY || 0,
+      mid0X: midX,
+      mid0Y: midY,
+      midX: midX,
+      midY: midY
+    };
+    S.zoomTarget = pinchStartZoom;
+    pinchStartPanX = S.panX || 0;
+    pinchStartPanY = S.panY || 0;
     handleParticleDrag(0, 0, false);
     isPanning = false;
     return;
@@ -465,6 +602,13 @@ canvas.addEventListener('pointerdown', function(e) {
           galaxySelectedMacro = -1;
           galaxyTap.macro = -1;
           galaxyTap.idx = -1;
+          // ★ Двойной тап по пустому месту — свернуть на уровень вверх.
+          if (S.galaxyFocus && nowTap - (Number(galaxyTap.emptyAt) || 0) <= GALAXY_DOUBLE_TAP_MS) {
+            galaxyTap.emptyAt = 0;
+            if (startGalaxyMacroCollapse()) return;
+          } else {
+            galaxyTap.emptyAt = nowTap;
+          }
         }
         isPanning = true;
         panStartX = pos.x;
@@ -489,6 +633,13 @@ canvas.addEventListener('pointerdown', function(e) {
       } else {
         S.galaxySelectedIdx = -1;
         galaxyTap.idx = -1;
+        // ★ Двойной тап по пустому месту — свернуть на уровень вверх.
+        if (S.galaxyFocus && nowTap - (Number(galaxyTap.emptyAt) || 0) <= GALAXY_DOUBLE_TAP_MS) {
+          galaxyTap.emptyAt = 0;
+          if (startGalaxyMacroCollapse()) return;
+        } else {
+          galaxyTap.emptyAt = nowTap;
+        }
       }
       // Свайп от звезды тоже панорамирует — одиночный тап не захватывает жест.
       isPanning = true;
@@ -540,8 +691,27 @@ canvas.addEventListener('pointermove', function(e) {
     if (typeof eventTapLockActive === 'function' && eventTapLockActive()) return;
     const pts = Array.from(pointers.values());
     const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-    S.zoom = clampZoom(pinchStartZoom * (d / pinchStartDist));
+    // Цель зума: k = k0 * (d / d0). Панораму ведёт easing по формуле
+    // pan = mid - (mid0 - pan0) * (k / k0) — без накопления ошибки.
+    S.zoomTarget = clampZoom(pinchStartZoom * (d / pinchStartDist));
     if (d < pinchStartDist * 0.98) pinchZoomOutDetected = true;
+    const rect = canvas.getBoundingClientRect();
+    const midX = (pts[0].x + pts[1].x) / 2 - (rect.left || 0);
+    const midY = (pts[0].y + pts[1].y) / 2 - (rect.top || 0);
+    if (!S.zoomPinch || !S.zoomPinch.active) {
+      S.zoomPinch = {
+        active: true,
+        k0: pinchStartZoom,
+        pan0X: S.panX || 0,
+        pan0Y: S.panY || 0,
+        mid0X: midX,
+        mid0Y: midY,
+        midX: midX,
+        midY: midY
+      };
+    }
+    S.zoomPinch.midX = midX;
+    S.zoomPinch.midY = midY;
     const angle = Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x);
     S.rotation = (pinchStartRotation || 0) + (angle - pinchStartAngle);
     return;
@@ -558,6 +728,9 @@ canvas.addEventListener('pointermove', function(e) {
         while (S.tiltY > Math.PI) S.tiltY -= Math.PI * 2;
         while (S.tiltY < -Math.PI) S.tiltY += Math.PI * 2;
       } else {
+        // Ручное панорамирование важнее остатка зум-якоря.
+        S.zoomAnchorX = null;
+        S.zoomAnchorY = null;
         S.panX = panStartPanX + (pos.x - panStartX);
         S.panY = panStartPanY + (pos.y - panStartY);
       }
@@ -576,6 +749,12 @@ function onPointerRelease(e) {
     return;
   }
   pointers.delete(e.pointerId);
+  // Жест закончился: остаток easing доводим вокруг последней середины.
+  if (S.zoomPinch && pointers.size < 2) {
+    S.zoomAnchorX = (Number(S.zoomPinch.midX) || 0) - cx;
+    S.zoomAnchorY = (Number(S.zoomPinch.midY) || 0) - cy;
+    S.zoomPinch = null;
+  }
   if (pointers.size < 2) {
     const tapLock = (typeof eventTapLockActive === 'function' && eventTapLockActive());
     if (!tapLock && pinchZoomOutDetected && S.stage === 'galaxy' && (S.zoom || 1) < 0.3) {
@@ -589,6 +768,12 @@ function onPointerRelease(e) {
         galaxyTap.idx = -1;
         galaxyTap.macro = -1;
         galaxyTap.at = 0;
+        // Незавершённый pinch-out — мгновенная смена LOD, стек камер чистим.
+        if (Array.isArray(S.galaxyFocusCam)) {
+          while (S.galaxyFocusCam.length && Number(S.galaxyFocusCam[S.galaxyFocusCam.length - 1].level) >= nextLevel) S.galaxyFocusCam.pop();
+        }
+        S.zoomTarget = S.zoom;
+        S.zoomSeen = S.zoom;
       }
     }
     pinchZoomOutDetected = false;
@@ -687,26 +872,78 @@ function galaxyLayoutBase(i, total) {
   // Общий поворот галактики — тоже случайный для каждой Вспышки.
   const rot = ((seed % 1000) / 1000) * Math.PI * 2;
   const jit = function(salt, amp) { return (galaxyLayoutRandom(i, salt) - 0.5) * amp; };
+  // ★ Общие параметры мира из сида: даже одна и та же форма выглядит
+  //   по-разному от Вспышки к Вспышке.
+  const rnd = function(salt) { return galaxyLayoutRandom(0, salt); };
+  const squash = 0.40 + rnd(3) * 0.35;   // сплюснутость диска
+  const jitter = 0.7 + rnd(5) * 1.6;    // насколько разбросаны звёзды
   let bx = 0, by = 0;
   if (form === 'ring') {
     const angle = (i / count) * Math.PI * 2 + rot + jit(1, 0.12);
     const dist = 90 + Math.min(8, Math.floor(i / 10)) * 60 + jit(2, 26);
     bx = Math.cos(angle) * dist; by = Math.sin(angle) * dist * 0.6;
+  } else if (form === 'polarRing') {
+    // Полярное кольцо: кольцо стоит «на ребре» — вертикальный эллипс.
+    const angle = (i / count) * Math.PI * 2 + rot + jit(1, 0.08);
+    const dist = 80 + Math.min(9, Math.floor(i / 8)) * 55 + jit(2, 24);
+    bx = Math.cos(angle) * dist * 0.52; by = Math.sin(angle) * dist * 1.55;
   } else if (form === 'elliptical') {
     const angle = i * 2.399963 + rot + jit(1, 0.35);
     const r = 45 + Math.sqrt(i) * 28 + jit(2, 14);
     bx = Math.cos(angle) * r * 1.5; by = Math.sin(angle) * r * 0.75;
   } else if (form === 'irregular') {
     const angle = i * 2.399963 + Math.sin(i * 3.7) * 0.9 + rot + jit(1, 0.5);
-    const r = 35 + ((i * 47) % 140) + Math.sin(i * 1.7) * 30 + jit(2, 55);
+    const r = 35 + ((i * 47) % 140) + Math.sin(i * 1.7) * 30 + jit(2, 55) * jitter;
     bx = Math.cos(angle) * r * 1.3; by = Math.sin(angle) * r * 0.8;
+  } else if (form === 'dwarf') {
+    // Карликовая: несколько рыхлых сгустков вместо ровного диска.
+    const clumps = 3 + (seed % 3);
+    const c = i % clumps;
+    const cAng = (c / clumps) * Math.PI * 2 + rot + jit(1, 0.35);
+    const cR = 120 + rnd(10 + c) * 620;
+    const spread = 50 + rnd(30 + c) * (80 + jitter * 90);
+    bx = Math.cos(cAng) * cR + jit(2 + c, spread);
+    by = Math.sin(cAng) * cR * 0.72 + jit(9 + c, spread * 0.8);
+  } else if (form === 'tidal') {
+    // Приливная: плотное ядро плюс длинный вытянутый хвост.
+    const tailStart = count * 0.68;
+    if (i > tailStart) {
+      const p = (i - tailStart) / Math.max(1, count - tailStart);
+      const ang = rot + 0.8 + jit(1, 0.06);
+      const len = 140 + p * (700 + rnd(7) * 900);
+      bx = Math.cos(ang) * len + jit(2, 26 * jitter);
+      by = Math.sin(ang) * len * 0.7 + jit(3, 22 * jitter);
+    } else {
+      const arm = Math.floor(i / 3), idx = i % 3;
+      const arms = 2 + (seed % 3);
+      const angle = arm * (Math.PI * 2 / arms) + idx * 0.5 + rot + jit(1, 0.25);
+      const dist = 50 + arm * 58 + idx * 20 + jit(2, 16);
+      bx = Math.cos(angle) * dist; by = Math.sin(angle) * dist * 0.55;
+    }
+  } else if (form === 'barred') {
+    // Спираль с перемычкой: центр — «бар», от его концов идут рукава.
+    const barHalf = 90 + rnd(6) * 110;
+    const barN = 6;
+    if (i < barN) {
+      const t = (i / (barN - 1) - 0.5) * 2;
+      bx = t * barHalf + jit(1, 10);
+      by = jit(2, 16);
+    } else {
+      const arm = Math.floor((i - barN) / 3), idx = (i - barN) % 3;
+      const side = (arm % 2 === 0) ? 1 : -1;
+      const angle = (0.55 + arm * 0.42 + idx * 0.14) * (0.7 + rnd(4) * 0.7) + rot + jit(1, 0.2);
+      const dist = barHalf * 0.55 + (idx + 1) * 26 + arm * (58 + rnd(8) * 40) + jit(2, 16) * jitter;
+      bx = side * Math.cos(angle) * dist;
+      by = side * Math.sin(angle) * dist * squash;
+    }
   } else {
     // Спиральная: число рукавов 2–5 тоже берётся из сида.
     const arms = 2 + (seed % 4);
+    const twist = 0.4 + rnd(4) * 0.8;
     const arm = Math.floor(i / 3), idx = i % 3;
-    const angle = arm * (Math.PI * 2 / arms) + idx * 0.5 + rot + jit(1, 0.22);
-    const dist = 60 + arm * 80 + idx * 25 + jit(2, 18);
-    bx = Math.cos(angle) * dist; by = Math.sin(angle) * dist * 0.5;
+    const angle = arm * (Math.PI * 2 / arms) * twist + idx * (0.35 + rnd(11) * 0.35) + rot + jit(1, 0.22);
+    const dist = 60 + arm * (70 + rnd(12) * 40) + idx * 25 + jit(2, 18) * jitter;
+    bx = Math.cos(angle) * dist; by = Math.sin(angle) * dist * squash;
   }
   return { x: bx, y: by };
 }
@@ -718,9 +955,95 @@ function galaxyLayoutPos(i, total, t) {
   return { x: base.x * cs - base.y * sn, y: base.x * sn + base.y * cs };
 }
 
+// ★ ПРАЙМ/ПРЕМИУМ-СИСТЕМЫ НЕ ДОЛЖНЫ ТОЛПИТЬСЯ В ЦЕНТРЕ.
+//   Раскладка строит радиус от индекса, а особые системы всегда имели
+//   маленькие индексы — поэтому все они стояли в ядре галактики.
+//   Теперь у каждой особой системы свой стабильный якорь по всему диску,
+//   выведенный из её имени/объекта и сида мира (переживает перезагрузку).
+function galaxySpecialSystemInfo(i) {
+  const idx = Math.max(0, Math.floor(Number(i) || 0));
+  const activeIdx = Math.max(0, Math.floor(Number(S.activeSystemIdx) || 0));
+  if (idx === activeIdx && S.primeSystem) {
+    const pd = S.primeSystem;
+    return {
+      key: 'home|' + (pd.objectKey || pd.objectIcon || '') + (pd.premium ? '|p' : ''),
+      rank: primeRankOf(pd),
+      premium: !!pd.premium,
+    };
+  }
+  const list = Array.isArray(S.otherSystems) ? S.otherSystems : [];
+  const sys = list[idx];
+  if (!sys || typeof sys !== 'object') return null;
+  const pd = sys.primeData || sys.primeSystem || null;
+  const isPrime = !!(sys.isPrime || sys.premium || (pd && (pd.objectKey || pd.objectIcon)) || (pd && pd.premium));
+  if (!isPrime) return null;
+  return {
+    key: 'sys|' + (sys.name || '') + '|' + ((pd && (pd.objectKey || pd.objectIcon)) || '') + (sys.premium ? '|p' : ''),
+    rank: primeRankOf(pd),
+    premium: !!(sys.premium || (pd && pd.premium)),
+  };
+}
+window.galaxySpecialSystemInfo = galaxySpecialSystemInfo;
+
+// Детерминированный 0..1 по строке и сиду текущего мира.
+function galaxyHash01(str, salt) {
+  let h = (galaxySeedValue() ^ Math.imul((salt | 0) + 1, 0x9e3779b1)) >>> 0;
+  const s = String(str == null ? '' : str);
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h ^ (h >>> 16), 0x85ebca6b) >>> 0;
+  }
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35) >>> 0;
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+// Статус особой системы: редкость её Прайм-объекта (0..100).
+function primeRankOf(pd) {
+  if (!pd || typeof pd !== 'object') return 0;
+  const key = pd.objectKey || pd.objectIcon || '';
+  if (typeof primeObjectRank === 'function') {
+    const r = Number(primeObjectRank(key));
+    if (isFinite(r) && r > 0) return r;
+  }
+  return 0;
+}
+
+// ★ Якорь по СТАТУСУ: чем реже объект (Первичная ЧД = 100), тем ближе
+//   к центру мира; мелкие объекты (кварковый войд = 10) — к краям.
+//   Угол по всей окружности, чтобы системы одного ранга не слипались.
+function galaxySpecialAnchor(info, t) {
+  const radius = Math.max(160, (typeof maxGalaxyRadius === 'function') ? maxGalaxyRadius() : 800);
+  const angle = galaxyHash01(info.key, 11) * Math.PI * 2;
+  const rank = Math.max(0, Math.min(100, Number(info && info.rank) || 0));
+  // rank 100 → ~0.10 R (центр), rank 0 → ~0.95 R (край) + лёгкий разброс.
+  const baseSpread = 0.95 - (rank / 100) * 0.85;
+  const jitter = (galaxyHash01(info.key, 23) - 0.5) * 0.08;
+  // Премиум-системы за звёзды чуть ближе к центру как бонус за покупку.
+  const premiumBias = (info && info.premium) ? 0.06 : 0;
+  const spread = Math.max(0.06, Math.min(0.98, baseSpread + jitter - premiumBias));
+  const r = radius * spread;
+  let x = Math.cos(angle) * r;
+  let y = Math.sin(angle) * r * ((S.galaxyForm === 'ring' || S.galaxyForm === 'polarRing') ? 0.6 : 1);
+  const spin = (t || 0) * 0.01;
+  if (spin) {
+    const cs = Math.cos(spin), sn = Math.sin(spin);
+    return { x: x * cs - y * sn, y: x * sn + y * cs };
+  }
+  return { x: x, y: y };
+}
+
+// Мировые координаты: обычная система — по раскладке, особая — по якорю.
+function galaxyLayoutWorldFor(i, total, t) {
+  const info = galaxySpecialSystemInfo(i);
+  if (!info) return galaxyLayoutPos(i, total, t);
+  return galaxySpecialAnchor(info, t);
+}
+window.galaxyLayoutWorldFor = galaxyLayoutWorldFor;
+
 function galaxySystemPos(i, total, time) {
   const t = time || 0;
-  const base = galaxyLayoutPos(i, total, t);
+  const base = galaxyLayoutWorldFor(i, total, t);
   let bx = base.x, by = base.y;
   // Анимация престижа
   if (S.vis && S.vis.prestigeAnim) {
@@ -854,37 +1177,66 @@ function applyGalaxyAutoLod(target, fromLevel) {
   }
   galaxySelectedMacro = -1;
   S.galaxySelectedIdx = -1;
+  // Автосмена LOD — мгновенная камера: easing не должен её догонять.
+  S.zoomTarget = Number(S.zoom) || 1;
+  S.zoomSeen = S.zoomTarget;
+  S.zoomAnchorX = null;
+  S.zoomAnchorY = null;
   return true;
 }
 
-// Плавное «раскрытие/сворачивание» по зуму: приближение входит в объект
-// под центром экрана, отдаление возвращает к более крупным макро-объектам.
+// ★ Пороги LOD относительно S.zoom / galaxyFitZoom() (огибающая гистерезиса).
+const GALAXY_LOD_ENTER = [1.45, 2.4, 4.0, 6.4];
+const GALAXY_LOD_EXIT_DIV = 1.4;
+const GALAXY_LOD_DWELL_MS = 120;
+
+function galaxyBaseLod() {
+  const total = Math.max(1, Number(S.totalSystemsCreated) || 1);
+  return (typeof galaxyLodForTotal === 'function') ? galaxyLodForTotal(total) : 4;
+}
+
+function galaxyLodEnterRatio(level) {
+  const i = Math.min(3, Math.max(0, Math.floor(Number(level) || 0)));
+  return GALAXY_LOD_ENTER[i];
+}
+
+// Плавное «раскрытие/сворачивание» по зуму.
+// Гистерезис: вход при ratio > enter(lvl), выход при ratio < enter(lvl-1)/1.4;
+// условие должно держаться GALAXY_LOD_DWELL_MS, иначе уровень не меняем.
 function updateGalaxyZoomLod() {
   if (S.stage !== 'galaxy') return;
-  if (S.vis && S.vis.macroDrill) return;
+  if (!S.vis) S.vis = { collapse: 0, macroMergeAnims: {} };
+  if (S.vis.macroDrill) { S.vis.lodCand = null; return; }
   const total = Math.max(1, S.totalSystemsCreated || 1);
   if (total <= 9) return;
-  const base = (typeof galaxyLodForTotal === 'function') ? galaxyLodForTotal(total) : 4;
+  const base = galaxyBaseLod();
   const lvl = galaxyLodLevel();
   if (lvl < base) return;
   const fit = (typeof galaxyFitZoom === 'function') ? galaxyFitZoom() : 1;
   if (!isFinite(fit) || fit <= 0) return;
-  const ratio = Math.max(0.01, (Number(S.zoom) || 1) / fit);
-  const UP = [1.45, 2.4, 4.0, 6.4];
-  // Уровни -1/-2 (нить, стена) берут порог ближайшего обычного уровня:
-  // отрицательных порогов в таблице нет, иначе зум на них не срабатывал бы.
-  const upAt = function (i) { return UP[Math.min(3, Math.max(0, i))]; };
+  const zoom = Number(S.zoom) || 1;
+  const ratio = Math.max(0.01, zoom / fit);
   let target = lvl;
   if (S.galaxyFocus) {
-    const fz = Number(S.galaxyFocus.zoom) || fit;
-    if (lvl > base && (Number(S.zoom) || 1) < fz * 0.72) target = lvl - 1;
-    else if (lvl < 4 && (Number(S.zoom) || 1) > fz * 1.55) target = lvl + 1;
-  } else if (lvl < 4 && ratio > upAt(lvl)) {
+    const fz = Math.max(1e-9, Number(S.galaxyFocus.zoom) || fit);
+    const r = zoom / fz;
+    if (lvl > base && r < 1 / GALAXY_LOD_EXIT_DIV) target = lvl - 1;
+    else if (lvl < 4 && r > GALAXY_LOD_EXIT_DIV) target = lvl + 1;
+  } else if (lvl < 4 && ratio > galaxyLodEnterRatio(lvl)) {
     target = lvl + 1;
-  } else if (lvl > base && ratio < upAt(lvl - 1) * 0.8) {
+  } else if (lvl > base && ratio < galaxyLodEnterRatio(lvl - 1) / GALAXY_LOD_EXIT_DIV) {
     target = lvl - 1;
   }
-  if (target !== lvl) applyGalaxyAutoLod(target, lvl);
+  const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  if (target === lvl) { S.vis.lodCand = null; return; }
+  const cand = S.vis.lodCand;
+  if (!cand || Number(cand.level) !== target) {
+    S.vis.lodCand = { level: target, at: now };
+    return;
+  }
+  if (now - (Number(cand.at) || 0) < GALAXY_LOD_DWELL_MS) return;
+  S.vis.lodCand = null;
+  applyGalaxyAutoLod(target, lvl);
 }
 
 
@@ -948,7 +1300,8 @@ function galaxyMacroObjects(time, total, level) {
   for (let i = 0; i < count; i++) {
     const g = groups[i];
     const rep = g.start + Math.floor(Math.max(1, g.count) / 2);
-    const base = galaxyLayoutPos(rep, Math.max(1, total), time);
+    // ★ Если центр группы сам оказался особой системой — берём её якорь.
+    const base = galaxyLayoutWorldFor(rep, Math.max(1, total), time);
     const pos = galaxyProjectWorld(base.x, base.y);
     objects.push({
       index: g.index, start: g.start, end: g.end, count: g.count,
@@ -1018,7 +1371,54 @@ function macroGroupHasInvasion(macroIndex) {
 // ─── Раскрытие макро-объекта ────────────────────────────────────
 // Двойной тап по объекту не просто меняет LOD: камера плавно
 // подлетает к нему, а затем раскрывается следующий уровень.
+// ★ Длительность твина растёт логарифмически от перепада зума.
+function galaxyTweenDuration(k0, k1) {
+  if (prefersReducedMotion()) return 1;
+  const kA = Math.max(1e-9, Number(k0) || 1);
+  const kB = Math.max(1e-9, Number(k1) || 1);
+  const d = 320 + 260 * Math.abs(Math.log(kB / kA) / Math.LN2);
+  return Math.max(320, Math.min(900, d));
+}
+
+// Фиксированная точка аффинного сжатия панорамы:
+//   pan(k) = A - (A - pan0) * (k / k0)
+// Решаем A так, чтобы в конце tween попал точно в toPan.
+function galaxyPanAnchor(fromPan, toPan, ratio) {
+  const r = Number(ratio) || 1;
+  if (Math.abs(1 - r) < 1e-6) return Number(toPan) || 0;
+  return (Number(toPan) - (Number(fromPan) || 0) * r) / (1 - r);
+}
+
+// ─── Bloom вместо pop: дети раскрываемой группы проявляются каскадом.
+// Уровень должен совпасть с целевым LOD, порядок индексов сохраняет позиции.
+const GALAXY_BLOOM_MS = 340;
+const GALAXY_BLOOM_STAGGER_MS = 22;
+
+function macrobloomAlpha(level, index, now) {
+  if (prefersReducedMotion()) return 1;
+  const lvl = Math.floor(Number(level));
+  const at = Number(now) || ((typeof performance !== 'undefined') ? performance.now() : Date.now());
+  if (!S.vis) S.vis = { collapse: 0, macroMergeAnims: {} };
+  let bloom = S.vis.macroBloom;
+  if (bloom && (at - Number(bloom.at)) > 1400) { S.vis.macroBloom = null; bloom = null; }
+  const d = S.vis.macroDrill;
+  if (!bloom && d && d.dir === 'in' && d.spawnAt) {
+    bloom = { level: d.targetLevel, at: d.spawnAt };
+  }
+  if (!bloom) return 1;
+  if (Math.floor(Number(bloom.level)) !== lvl) return 1;
+  const i = Math.max(0, Math.floor(Number(index) || 0));
+  const delay = Math.min(i, 8) * GALAXY_BLOOM_STAGGER_MS;
+  const t = (at - Number(bloom.at) - delay) / GALAXY_BLOOM_MS;
+  if (!isFinite(t) || t <= 0) return 0;
+  if (t >= 1) return 1;
+  return 1 - Math.pow(1 - t, 3); // easeOutCubic
+}
+window.macrobloomAlpha = macrobloomAlpha;
+
 function startGalaxyMacroDrill(index) {
+  // Один твин на всё: drill и collapse не могут пересечься.
+  if (S.vis && S.vis.macroDrill) return false;
   const total = Math.max(1, S.totalSystemsCreated || 1);
   const level = galaxyLodLevel();
   if (level >= 4) return false;
@@ -1036,82 +1436,215 @@ function startGalaxyMacroDrill(index) {
   const fromPanY = Number(S.panY) || 0;
   let targetZoom = Math.min(3, Math.max(fromZoom * 2.0, fromZoom + 0.25, 0.55));
   let centerX = o.x, centerY = o.y;
-  if (focus) {
-    const now = performance.now() / 1000;
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    for (let i = focus.start; i < focus.end; i++) {
-      const p = galaxySystemPos(i, total, now);
-      if (p.x < minX) minX = p.x;
-      if (p.x > maxX) maxX = p.x;
-      if (p.y < minY) minY = p.y;
-      if (p.y > maxY) maxY = p.y;
-    }
-    if (isFinite(minX)) {
-      const bw = Math.max(60, maxX - minX);
-      const bh = Math.max(60, maxY - minY);
-      const vw = (typeof W === 'number' && W > 0) ? W : (window.innerWidth || 400);
-      const vh = (typeof H === 'number' && H > 0) ? H : (window.innerHeight || 700);
-      const fit = Math.min((vw * 0.72) / bw, (vh * 0.55) / bh);
-      targetZoom = Math.min(2.0, Math.max(fromZoom * 1.05, fromZoom * fit));
-      centerX = (minX + maxX) / 2;
-      centerY = (minY + maxY) / 2;
-    }
-    focus.zoom = targetZoom;
+  const now = performance.now() / 1000;
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (let i = focus.start; i < focus.end; i++) {
+    const p = galaxySystemPos(i, total, now);
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
   }
+  if (isFinite(minX)) {
+    const bw = Math.max(60, maxX - minX);
+    const bh = Math.max(60, maxY - minY);
+    const vw = (typeof W === 'number' && W > 0) ? W : (window.innerWidth || 400);
+    const vh = (typeof H === 'number' && H > 0) ? H : (window.innerHeight || 700);
+    const fit = Math.min((vw * 0.72) / bw, (vh * 0.55) / bh);
+    targetZoom = Math.min(2.0, Math.max(fromZoom * 1.05, fromZoom * fit));
+    centerX = (minX + maxX) / 2;
+    centerY = (minY + maxY) / 2;
+  }
+  const k0 = fromZoom;
+  const k1 = Math.max(0.00002, Math.min(3, targetZoom));
+  focus.zoom = k1;
+  // Панорама в конце: центр группы в центре экрана.
   const tx = (centerX - cx - fromPanX) / fromZoom;
   const ty = (centerY - cy - fromPanY) / fromZoom;
-  const toPanX = -tx * targetZoom;
-  const toPanY = -ty * targetZoom;
+  const toPanX = -tx * k1;
+  const toPanY = -ty * k1;
+  const ratio = k1 / k0;
   if (!S.vis) S.vis = { collapse: 0, macroMergeAnims: {} };
   S.vis.macroDrill = {
+    dir: 'in',
     start: performance.now(),
-    duration: 680,
+    duration: galaxyTweenDuration(k0, k1),
     fromLevel: level,
     targetLevel: targetLevel,
     focus: focus,
     focusIndex: index,
-    startX: o.x,
-    startY: o.y,
-    fromZoom: fromZoom,
-    toZoom: targetZoom,
+    prevFocus: S.galaxyFocus || null,
+    k0: k0,
+    k1: k1,
+    anchorX: galaxyPanAnchor(fromPanX, toPanX, ratio),
+    anchorY: galaxyPanAnchor(fromPanY, toPanY, ratio),
+    fromZoom: k0,
+    toZoom: k1,
     fromPanX: fromPanX,
     fromPanY: fromPanY,
     toPanX: toPanX,
-    toPanY: toPanY
+    toPanY: toPanY,
+    startX: o.x,
+    startY: o.y,
+    spawnAt: 0
   };
+  S.zoomTarget = k0;
+  S.zoomSeen = k0;
+  S.zoomAnchorX = null;
+  S.zoomAnchorY = null;
+  if (S.vis) S.vis.lodCand = null;
   return true;
 }
+window.startGalaxyMacroDrill = startGalaxyMacroDrill;
 
+// Свернуть ровно на один LOD-уровень с той же анимацией.
+function galaxyCanCollapse() {
+  if (S.stage !== 'galaxy') return false;
+  if (S.vis && S.vis.macroDrill) return false;
+  if (typeof eventTapLockActive === 'function' && eventTapLockActive()) return false;
+  const level = galaxyLodLevel();
+  if (level <= -2) return false;
+  if (level > galaxyBaseLod()) return true;
+  return !!S.galaxyFocus;
+}
+window.galaxyCanCollapse = galaxyCanCollapse;
+
+function startGalaxyMacroCollapse() {
+  if (!galaxyCanCollapse()) return false;
+  const level = galaxyLodLevel();
+  const targetLevel = Math.max(-2, level - 1);
+  if (targetLevel === level) return false;
+  const fromZoom = Math.max(0.00002, Number(S.zoom) || 1);
+  const fromPanX = Number(S.panX) || 0;
+  const fromPanY = Number(S.panY) || 0;
+  // Стек камер по уровням: пишется при завершении drill-входа.
+  let cam = null;
+  if (Array.isArray(S.galaxyFocusCam)) {
+    for (let i = S.galaxyFocusCam.length - 1; i >= 0; i--) {
+      const c = S.galaxyFocusCam[i];
+      if (c && Number(c.level) === targetLevel) {
+        cam = c;
+        S.galaxyFocusCam.length = i;
+        break;
+      }
+    }
+  }
+  let k1, toPanX, toPanY, parentFocus;
+  if (cam) {
+    k1 = clampZoom(Number(cam.zoom) || fromZoom);
+    toPanX = Number(cam.panX) || 0;
+    toPanY = Number(cam.panY) || 0;
+    parentFocus = cam.focus || null;
+  } else {
+    // Нет сохранённой камеры — отдаляемся вокруг центра экрана
+    // до зума, при котором предыдущий уровень уже читается.
+    const fit = (typeof galaxyFitZoom === 'function') ? galaxyFitZoom() : 1;
+    const safeFit = (isFinite(fit) && fit > 0) ? fit : fromZoom;
+    const threshold = galaxyLodEnterRatio(targetLevel - 1) / GALAXY_LOD_EXIT_DIV;
+    k1 = clampZoom(safeFit * Math.max(0.62, threshold));
+    const shrink = k1 / fromZoom;
+    toPanX = fromPanX * shrink;
+    toPanY = fromPanY * shrink;
+    parentFocus = (targetLevel < 4) ? null : (S.galaxyFocus || null);
+  }
+  const ratio = k1 / fromZoom;
+  if (!S.vis) S.vis = { collapse: 0, macroMergeAnims: {} };
+  S.vis.macroDrill = {
+    dir: 'out',
+    start: performance.now(),
+    duration: galaxyTweenDuration(fromZoom, k1),
+    fromLevel: level,
+    targetLevel: targetLevel,
+    focus: parentFocus,
+    focusIndex: -1,
+    prevFocus: S.galaxyFocus || null,
+    k0: fromZoom,
+    k1: k1,
+    anchorX: galaxyPanAnchor(fromPanX, toPanX, ratio),
+    anchorY: galaxyPanAnchor(fromPanY, toPanY, ratio),
+    fromZoom: fromZoom,
+    toZoom: k1,
+    fromPanX: fromPanX,
+    fromPanY: fromPanY,
+    toPanX: toPanX,
+    toPanY: toPanY,
+    startX: cx,
+    startY: cy,
+    spawnAt: 0
+  };
+  S.vis.lodCand = null;
+  S.zoomTarget = fromZoom;
+  S.zoomSeen = fromZoom;
+  S.zoomAnchorX = null;
+  S.zoomAnchorY = null;
+  galaxySelectedMacro = -1;
+  S.galaxySelectedIdx = -1;
+  if (typeof playSFX === 'function') playSFX('ui_click');
+  return true;
+}
+window.startGalaxyMacroCollapse = startGalaxyMacroCollapse;
+
+// Лог-интерполяция зума: k = k0 * (k1 / k0)^e, панорама — через якорь.
 function updateGalaxyMacroDrill(now) {
   const d = S.vis && S.vis.macroDrill;
   if (!d) return;
-  const raw = (Number(now) - d.start) / d.duration;
+  const dur = Math.max(1, Number(d.duration) || 1);
+  const raw = (Number(now) - d.start) / dur;
   const p = Math.max(0, Math.min(1, raw));
-  const ease = p * p * (3 - 2 * p);
-  S.zoom = d.fromZoom + (d.toZoom - d.fromZoom) * ease;
-  S.panX = d.fromPanX + (d.toPanX - d.fromPanX) * ease;
-  S.panY = d.fromPanY + (d.toPanY - d.fromPanY) * ease;
+  const e = easeInOutCubic(p);
+  const k0 = Math.max(1e-9, Number(d.k0) || 1);
+  const k1 = Math.max(1e-9, Number(d.k1) || 1);
+  const k = k0 * Math.pow(k1 / k0, e);
+  const r = k / k0;
+  S.zoom = clampZoom(k);
+  S.panX = d.anchorX - (d.anchorX - d.fromPanX) * r;
+  S.panY = d.anchorY - (d.anchorY - d.fromPanY) * r;
+  S.zoomTarget = S.zoom;
+  S.zoomSeen = S.zoom;
+  if (!d.spawnAt && d.dir === 'in' && e >= 0.55) d.spawnAt = performance.now();
   if (p >= 1) {
+    S.zoom = clampZoom(k1);
+    S.panX = d.toPanX;
+    S.panY = d.toPanY;
+    S.zoomTarget = S.zoom;
+    S.zoomSeen = S.zoom;
     if (d.targetLevel !== d.fromLevel) {
       S.galaxyZoomLevel = d.targetLevel;
       S.galaxyManualLod = true;
       S.galaxyFocus = d.focus || null;
       galaxySelectedMacro = -1;
       S.galaxySelectedIdx = -1;
+      if (d.dir === 'in') {
+        if (!Array.isArray(S.galaxyFocusCam)) S.galaxyFocusCam = [];
+        S.galaxyFocusCam.push({
+          level: d.fromLevel,
+          zoom: Math.max(0.00002, Number(d.fromZoom) || 1),
+          panX: Number(d.fromPanX) || 0,
+          panY: Number(d.fromPanY) || 0,
+          focus: d.prevFocus || null
+        });
+        while (S.galaxyFocusCam.length > 8) S.galaxyFocusCam.shift();
+        if (d.spawnAt) S.vis.macroBloom = { level: d.targetLevel, at: d.spawnAt };
+      } else if (Array.isArray(S.galaxyFocusCam)) {
+        // Свернулись на уровень вверх: выше стоящие камеры больше не нужны.
+        while (S.galaxyFocusCam.length && Number(S.galaxyFocusCam[S.galaxyFocusCam.length - 1].level) >= d.targetLevel) S.galaxyFocusCam.pop();
+      }
     } else {
       galaxySelectedMacro = d.focusIndex;
     }
     S.vis.macroDrill = null;
   }
 }
+window.updateGalaxyMacroDrill = updateGalaxyMacroDrill;
 
 function drawGalaxyMacroDrillEffect() {
   const d = S.vis && S.vis.macroDrill;
   if (!d) return;
-  const raw = (performance.now() - d.start) / d.duration;
+  if (prefersReducedMotion()) return; // без свечения при reduced motion
+  const raw = (performance.now() - d.start) / Math.max(1, Number(d.duration) || 1);
   const p = Math.max(0, Math.min(1, raw));
   if (p >= 1) return;
-  const ease = p * p * (3 - 2 * p);
+  const ease = easeInOutCubic(p);
   const x = d.startX + (cx - d.startX) * ease;
   const y = d.startY + (cy - d.startY) * ease;
   const radius = 18 + ease * 120;
@@ -1132,6 +1665,33 @@ function drawGalaxyMacroDrillEffect() {
   ctx.stroke();
   ctx.restore();
 }
+// ─── Клавиатура: Esc/Backspace сворачивают группу на уровень вверх ─
+function galaxyCollapseKeyAllowed(e) {
+  if (!e) return false;
+  if (e.metaKey || e.ctrlKey || e.altKey) return false;
+  const t = e.target;
+  if (t && t.tagName && /^(INPUT|TEXTAREA|SELECT)$/i.test(String(t.tagName))) return false;
+  if (t && t.isContentEditable) return false;
+  // Не перехватываем Esc у открытых модалок/панелей.
+  try {
+    if (typeof document !== 'undefined' && document.querySelector) {
+      if (document.querySelector('.modal.show') || document.querySelector('.modal-overlay.show')) return false;
+    }
+  } catch (err) { /* ignore */ }
+  return true;
+}
+
+// capture-фаза: проверяем модалки раньше их собственных Esc-обработчиков.
+window.addEventListener('keydown', function(e) {
+  if (!e) return;
+  if (e.key !== 'Escape' && e.key !== 'Backspace') return;
+  if (!galaxyCollapseKeyAllowed(e)) return;
+  if (!galaxyCanCollapse()) return;
+  if (startGalaxyMacroCollapse()) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}, true);
 
 
 // ─── Кэш созвездий ──────────────────────────────────────────────
@@ -1666,6 +2226,9 @@ function drawGalaxyMacroView(time, total, level) {
   const labelCandidates = [];
   const groupLabels = [];
   const groupLabelBoxes = [];
+  // ★ Bloom drill-входа: дети группы проявляются по очереди.
+  const nowMs = performance.now();
+  const macroObjects = galaxyMacroObjects(nowMs / 1000, total, level);
 
   ctx.save();
   const childSize = (level < 3 && typeof galaxyGroupSizeForLevel === 'function')
@@ -1705,6 +2268,10 @@ function drawGalaxyMacroView(time, total, level) {
       if (members.length) chunks.push({ start: group.start, end: group.end, index: group.index, members: members });
     }
     if (!chunks.length) continue;
+    const bloomRaw = macrobloomAlpha(level, group.index, nowMs);
+    const bloomActive = bloomRaw < 0.999;
+    const bloomObj = macroObjects[group.index] || null;
+    const bloomScale = 0.6 + 0.4 * bloomRaw;
 
     let gx = 0, gy = 0, gcount = 0;
     const parentPts = new Array(Math.max(1, total));
@@ -1715,6 +2282,10 @@ function drawGalaxyMacroView(time, total, level) {
       const pts = new Array(Math.max(1, total));
       for (let m = 0; m < members.length; m++) {
         const p = galaxySystemPos(members[m], total, time);
+        if (bloomActive && bloomObj) {
+          p.x = bloomObj.x + (p.x - bloomObj.x) * bloomScale;
+          p.y = bloomObj.y + (p.y - bloomObj.y) * bloomScale;
+        }
         pts[members[m]] = p;
         parentPts[members[m]] = p;
         gx += p.x; gy += p.y; gcount++;
@@ -1729,6 +2300,7 @@ function drawGalaxyMacroView(time, total, level) {
         ? 'rgba(255, 205, 120, ' + linePulse.toFixed(3) + ')'
         : 'rgba(150, 140, 215, ' + linePulse.toFixed(3) + ')';
       ctx.lineWidth = 1;
+      if (bloomActive) ctx.globalAlpha = (ctx.globalAlpha || 1) * bloomRaw;
       for (let e = 0; e < edges.length; e++) {
         const a = pts[members[edges[e][0]]];
         const b = pts[members[edges[e][1]]];
@@ -1747,8 +2319,16 @@ function drawGalaxyMacroView(time, total, level) {
         const pos = pts[idx];
         if (!pos) continue;
         if (pos.x < -50 || pos.x > cw + 50 || pos.y < -50 || pos.y > ch + 50) continue;
-        drawMacroStar(idx, pos, total, time, labelCandidates);
-        if (isSelectedMacro) drawMacroSelectedStarShimmer(pos, time, idx);
+        if (bloomActive) {
+          ctx.save();
+          ctx.globalAlpha = (ctx.globalAlpha || 1) * bloomRaw;
+          drawMacroStar(idx, pos, total, time, labelCandidates);
+          if (isSelectedMacro) drawMacroSelectedStarShimmer(pos, time, idx);
+          ctx.restore();
+        } else {
+          drawMacroStar(idx, pos, total, time, labelCandidates);
+          if (isSelectedMacro) drawMacroSelectedStarShimmer(pos, time, idx);
+        }
       }
     }
 
@@ -2061,29 +2641,99 @@ drawGalaxyMacroDrillEffect();
 function galaxyFormLabel() {
   return {
     spiral: 'Спиральная',
+    barred: 'С перемычкой',
     elliptical: 'Эллиптическая',
     irregular: 'Иррегулярная',
     ring: 'Кольцевая',
+    polarRing: 'Полярное кольцо',
+    dwarf: 'Карликовая',
+    tidal: 'Приливная',
   }[S.galaxyForm || 'spiral'] || 'Спиральная';
 }
 
+// ─── Автоборона: чип всегда объясняет значение И угрозу ─────────
+// Остаток до следующей мировой атаки в мс (0 — неизвестно).
+function nextWorldAttackEtaMs(now) {
+  const t = Number(now) || Date.now();
+  // Приоритет — глобальный источник (его добавляет ветка обороны).
+  try {
+    if (typeof window !== 'undefined' && typeof window.nextInvasionEtaMs === 'function') {
+      const raw = Number(window.nextInvasionEtaMs(t));
+      if (isFinite(raw) && raw > 0) {
+        return raw > 1e11 ? Math.max(0, raw - t) : raw;
+      }
+    }
+  } catch (e) { /* игнорируем */ }
+  // Иначе — осторожная локальная оценка по минимальному интервалу.
+  const last = Number(S.lastInvasionCheck);
+  if (!isFinite(last) || last <= 0) return 0;
+  if (typeof INVASION_CFG === 'undefined' || !INVASION_CFG) return 0;
+  const ivMin = Number(INVASION_CFG.intervalMin);
+  if (!isFinite(ivMin) || ivMin <= 0) return 0;
+  const eta = last + ivMin - t;
+  return eta > 0 ? eta : 0;
+}
+window.nextWorldAttackEtaMs = nextWorldAttackEtaMs;
+
+function fmtChipHours(ms) {
+  const h = Math.ceil(Math.max(0, Number(ms) || 0) / 3600000);
+  return h > 0 ? h : 1;
+}
+
 function activeDefenseChipText(now) {
-  const lvl = (typeof activeDefenseLevel === 'function') ? activeDefenseLevel(now) : 0;
+  const t = Number(now) || Date.now();
+  // ★ Щит обороны (за серию/потерю) закрывает только вторжения.
+  const defShieldH = (Number(S.defenseShieldUntil) || 0) > t
+    ? Math.max(1, Math.ceil(((Number(S.defenseShieldUntil) || 0) - t) / 3600000))
+    : 0;
+  const lvl = (typeof activeDefenseLevel === 'function')
+    ? (Number(activeDefenseLevel(t)) || 0)
+    : 0;
   if (lvl > 0) {
-    const leftH = Math.max(0, Math.ceil(((S.nightDefenseExpiresAt || 0) - now) / 3600000));
-    const totalPct = (typeof invasionRepelChance === 'function')
-      ? Math.round(invasionRepelChance(now) * 100)
-      : Math.round(lvl * (Number(INVASION_CFG.repelDefensePerLevel) || 0.10) * 100);
-    return '🛡 Автоборона ур.' + lvl + ' · +' + totalPct + '% к отбитию' + (leftH > 0 ? ' · ' + leftH + ' ч' : '');
+    const leftMs = Math.max(0, (Number(S.nightDefenseExpiresAt) || 0) - t);
+    const leftH = Math.ceil(leftMs / 3600000);
+    let totalPct;
+    if (typeof invasionRepelChance === 'function') {
+      totalPct = Math.round(invasionRepelChance(t) * 100);
+    } else {
+      const per = (typeof INVASION_CFG !== 'undefined' && INVASION_CFG)
+        ? (Number(INVASION_CFG.repelDefensePerLevel) || 0.10) : 0.10;
+      totalPct = Math.round(lvl * per * 100);
+    }
+    const eta = nextWorldAttackEtaMs(t);
+    const urgency = leftMs <= 3600000 ? '🔥' : (leftMs <= 6 * 3600000 ? '⚠️' : '🛡');
+    return urgency + ' Автоборона ур.' + lvl + ' · +' + totalPct + '% к отбитию · осталось ' +
+      (leftH > 0 ? leftH + ' ч' : 'меньше часа') +
+      (eta > 0 ? ' · атака ~' + fmtChipHours(eta) + ' ч' : '') +
+      (defShieldH > 0 ? ' · щит обороны ' + defShieldH + ' ч' : '');
   }
-  if ((Number(S.nightDefenseLevel) || 0) > 0) return '🛡 Автоборона истекла — включите снова';
-  return '';
+  if ((Number(S.nightDefenseLevel) || 0) > 0) {
+    return '🛡 Автоборона истекла — нажмите, чтобы включить';
+  }
+  if (defShieldH > 0) {
+    return '🛡 Щит обороны ' + defShieldH + ' ч · 100% против вторжений';
+  }
+  return '🛡 Оборона выкл. · +10% за уровень · нажмите, чтобы включить';
 }
 
 function updateHudChips() {
   const now = Date.now();
   const capEl = document.getElementById('galaxyCaption');
   if (capEl) {
+    // ★ Клик по подписи галактики — свернуть на уровень вверх.
+    if (!capEl._galaxyUpBound) {
+      capEl._galaxyUpBound = true;
+      capEl.onclick = function() {
+        if (typeof galaxyCanCollapse === 'function' && galaxyCanCollapse()) {
+          startGalaxyMacroCollapse();
+        }
+      };
+    }
+    // Курсор-подсказка: свернуть можно — палец/мышь — кликабельны.
+    const upOk = (typeof galaxyCanCollapse === 'function') && galaxyCanCollapse();
+    if (capEl.style && capEl.style.cursor !== (upOk ? 'pointer' : '')) {
+      capEl.style.cursor = upOk ? 'pointer' : '';
+    }
     if (S.stage === 'galaxy') {
       let text = '🌌 Галактика ' + (S.galaxies || 1) + ' · ' + galaxyFormLabel() +
         ' · доход ×' + (Number(S.galaxyMultiplier) || 1).toFixed(1) +
@@ -2121,6 +2771,17 @@ function updateHudChips() {
   }
   const defEl = document.getElementById('defenseChip');
   if (defEl) {
+    // ★ Клик по чипу открывает ночной режим (Автоборона).
+    if (!defEl._chipClickBound) {
+      defEl._chipClickBound = true;
+      defEl.onclick = function() {
+        if (typeof openNightMode === 'function') openNightMode();
+      };
+      if (defEl.style) defEl.style.cursor = 'pointer';
+      try {
+        defEl.title = 'Автоборона: +10% к отбитию за уровень. Нажмите, чтобы включить.';
+      } catch (e) { /* ignore */ }
+    }
     const txt = activeDefenseChipText(now);
     if (txt) {
       if (defEl.textContent !== txt) defEl.textContent = txt;
@@ -2168,6 +2829,13 @@ function syncStageZoom() {
     S.galaxySelectedIdx = -1;
     S.zoom = clampZoom(1);
   }
+  // Смена стадии — камера мгновенная, накопленный зум-якорь сбрасываем.
+  S.zoomTarget = S.zoom;
+  S.zoomSeen = S.zoom;
+  S.zoomAnchorX = null;
+  S.zoomAnchorY = null;
+  S.zoomPinch = null;
+  if (S.vis) S.vis.lodCand = null;
 }
 window.updateHudChips = updateHudChips;
 
@@ -2279,6 +2947,8 @@ if (!canvas.width || !canvas.height) resize();
 const dt = Math.min((now - last) / 1000, 0.5);
 last = now;
 const time = now / 1000;
+// ★ Плавный зум: цель догоняется каждый кадр (твин drill обходит easing).
+applyCameraZoomEasing(dt);
 if (typeof updateView3D === 'function') updateView3D(dt, time);
 // Мини-игра
 if (S.activeMinigame) {
@@ -2364,9 +3034,12 @@ if (typeof drawInvasions === 'function') drawInvasions(ctx, time);
 if (typeof drawFleet === 'function') drawFleet(ctx, time);
 if (typeof drawEventVisuals === 'function') drawEventVisuals(ctx, time);
 // Обновление элементов интерфейса
-if (now - lastSave > 4000) {
-if (typeof saveGame === 'function') saveGame();
-lastSave = now;
+// ★ Автосейв раз в 45 с вместо 4 с: реже пишем в localStorage (и меньше мусора
+//   в WebView), а прогресс всё равно защищён сохранением при сворачивании/
+//   закрытии вкладки (visibilitychange / pagehide / beforeunload ниже).
+if (now - lastSave > 45000) {
+  if (typeof saveGame === 'function') saveGame();
+  lastSave = now;
 }
   // ★ Обновляем интерфейс 4 раза в секунду, а не 60. Это уберет лаги.
   if (!window._lastUiUpdate || now - window._lastUiUpdate > 250) {

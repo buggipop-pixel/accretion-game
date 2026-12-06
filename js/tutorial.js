@@ -203,7 +203,7 @@
       id: 'sys_fleet', ch: 'system', mode: 'action',
       when: function (s) { return s.stage === 'system' || s.stage === 'galaxy'; },
       title: '🚀 Построй флот',
-      sub: '🚀 Верфь живёт в ⚙ Премиум магазине: купи первый перехватчик — корабли отбивают вторжения и несут потери.',
+      sub: '🚀 Верфь живёт в ⚙ Премиум магазине: купи первый дредноут — он отбивает вторжения и даёт трофеи за каждое отбитие.',
       target: '#settingsBtn',
       open: function () { if (typeof openShipyard === 'function') openShipyard(); },
       done: function (s) { return fleetTotal() > 0; }
@@ -212,7 +212,7 @@
       id: 'sys_defense', ch: 'system', mode: 'action',
       when: function (s) { return s.stage === 'system' || s.stage === 'galaxy'; },
       title: '🛡 Автоборона',
-      sub: '🛡 Активная оборона включается в ⚙ Премиум магазине. Уровень 1+ даёт шанс отбить атаку ещё до высадки.',
+      sub: '🛡 Активная оборона включается в ⚙ Премиум магазине и теперь ПЛАТИТ: за каждое отбитие — трофеи, а за серию 3/6/9 — бесплатный щит.',
       target: '#defenseChip',
       open: function () { if (typeof openNightMode === 'function') openNightMode(); },
       done: function (s) { return defenseLevel(s) >= 1; }
@@ -408,7 +408,7 @@
       if (typeof fleetShipTotal === 'function') return Math.max(0, fleetShipTotal() || 0);
     } catch (e) { /* ignore */ }
     var f = (S && S.fleet) || {};
-    return (f.interceptor || 0) + (f.cruiser || 0) + (f.dreadnought || 0);
+    return (f.dreadnought || 0);
   }
 
   function defenseLevel(s) {

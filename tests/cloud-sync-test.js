@@ -87,6 +87,8 @@ function makeDevice(server, opts) {
 
   const localStorage = makeStorage();
   const sessionStorage = makeStorage();
+  // ★ Opt-out через localStorage (без window.__CLOUD_ENABLED__).
+  if (cfg.cloudOptOut) localStorage.setItem('accretion_cloud_enabled', '0');
   const toasts = [];
   const S = { stage: 'star', lastTick: Date.now() + clockSkew, dust: 0 };
 
@@ -137,7 +139,8 @@ function makeDevice(server, opts) {
     window: {
       // Тесты гоняют облачные пути: включаем облако явно. Отдельный
       // регресс на выключенное облако — ниже (§19).
-      __CLOUD_ENABLED__: cfg.cloudDisabled ? false : true,
+      // cfg.omitCloudFlag — проверка НОВОГО дефолта (облако включено).
+      ...(cfg.omitCloudFlag ? {} : { __CLOUD_ENABLED__: cfg.cloudDisabled ? false : true }),
       isResetting: false,
       addEventListener() {},
       confirm: () => true,
@@ -873,6 +876,36 @@ function settle() {
   await settle();
   assert('Облако выключено: saveGame не отправляет прогресс на сервер',
     offServer.requests.length === offBefore);
+
+  // ═══════════════════════════════════════════════════════════════════
+  // 20. ★ Новый дефолт: облако включено без флагов + явный opt-out
+  // ═══════════════════════════════════════════════════════════════════
+  const defServer = makeServer();
+  const defDev = makeDevice(defServer, {
+    omitCloudFlag: true,
+    initialSave: { stage: 'system', lastTick: 1700000100000, dust: 1, dustTotal: 1 },
+  });
+  assert('Дефолт: без __CLOUD_ENABLED__ облако доступно',
+    defDev.context.window.isCloudAvailable() === true);
+  defDev.S.dust = 77;
+  await defDev.context.window.syncCloudOnStart();
+  // ★ Главное: без флагов клиент реально идёт в /api/load.
+  assert('Дефолт: синхронизация при старте ходит в сеть',
+    defServer.requests.some(function (r) { return r.url.endsWith('/api/load'); }),
+    'requests=' + defServer.requests.length);
+
+  const optServer = makeServer();
+  const optDev = makeDevice(optServer, {
+    omitCloudFlag: true,
+    cloudOptOut: true,
+    initialSave: { stage: 'system', lastTick: 1700000100000, dust: 1, dustTotal: 1 },
+  });
+  assert('Opt-out: localStorage=0 выключает облако',
+    optDev.context.window.isCloudAvailable() === false);
+  const optSync = await optDev.context.window.syncCloudOnStart();
+  assert('Opt-out: синхронизация не запускается и сети нет',
+    optSync === false && optServer.requests.length === 0,
+    'sync=' + optSync + ' requests=' + optServer.requests.length);
 
 
   console.log('========================================');

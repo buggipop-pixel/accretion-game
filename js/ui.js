@@ -1323,12 +1323,34 @@ function openNightMode() {
   const expPenalty = (nc.expeditionPercent / 100) * (NIGHT_CFG.expeditionDefensePenaltyMax || 0.30) * 100;
   const nightCosts = nightConfigCosts(nc);
   const shieldActive = !!(S.shieldUntil && S.shieldUntil > Date.now());
+  // ★ Щит обороны — только против вторжений (события он не закрывает).
+  const defShieldActive = !!(S.defenseShieldUntil && S.defenseShieldUntil > Date.now());
+  const defShieldLeftH = defShieldActive ? Math.max(0, Math.ceil((S.defenseShieldUntil - Date.now()) / 3600000)) : 0;
   // ★ Флот даёт вклад в отбитие всегда, без уровня Автобороны.
   const previewFleetPct = fleetChancePct;
-  const totalChancePct = shieldActive
+  const totalChancePct = (shieldActive || defShieldActive)
     ? 100
     : Math.max(0, Math.min(80, defChancePct + previewFleetPct) - expPenalty);
   const chanceColor = totalChancePct > 60 ? '#7ee0a8' : totalChancePct > 30 ? '#ffb347' : '#ff5e5e';
+  // ★ Реворк обороны: серия отбитий, трофеи и видимый срок следующей атаки.
+  const streakNow = Math.max(0, Math.floor(Number(S.defenseStreak) || 0));
+  const streakBest = Math.max(streakNow, Math.floor(Number(S.defenseStreakBest) || 0));
+  // ★ Пороги 3/6/9 — разовые: показываем ближайший ЕЩЕ НЕ полученный.
+  const claimedMarks = (S.defenseMilestones && typeof S.defenseMilestones === 'object') ? S.defenseMilestones : {};
+  const nextStreakAt = [3, 6, 9].find(function (v) { return !claimedMarks[v] && v > streakNow; }) || 0;
+  const streakHours = (INVASION_CFG.streak && INVASION_CFG.streak.milestones || {})[nextStreakAt] || 0;
+  let nextAtkLabel = '—';
+  try {
+    if (typeof hasActiveInvasions === 'function' && hasActiveInvasions()) {
+      nextAtkLabel = 'идёт бой';
+    } else if (typeof nextInvasionEtaMs === 'function') {
+      const eta = nextInvasionEtaMs(Date.now());
+      nextAtkLabel = eta > 0 ? ('~' + fmtTime(Math.ceil(eta / 1000))) : 'вот-вот';
+    }
+  } catch (e) { nextAtkLabel = '—'; }
+  const lootShare = (INVASION_CFG.repelLoot && Number(INVASION_CFG.repelLoot.share)) || 0.06;
+  const raidTheftMin = (INVASION_CFG.tiers.raid && Number(INVASION_CFG.tiers.raid.theftMin)) || 50;
+  const lootMetalsEst = (typeof metalsPerSec === 'function' ? metalsPerSec() : 0) * raidTheftMin * 60 * lootShare;
 
   // Точные цифры для «Прогноза»:
   let maxTheftMin = 0, maxDisablePlanets = 0, maxDisableHours = 0;
@@ -1454,7 +1476,10 @@ function openNightMode() {
       <div class="ach-sec-title">Прогноз защиты</div>
       <div class="row-stat"><span>Шанс отбития:</span><span style="color:${chanceColor}">${Math.round(totalChancePct)}%</span></div>
       <div class="row-stat" style="font-size:10px;color:#8b7fd4;"><span>Оборона +${Math.round(defChancePct)}% · Флот +${Math.round(previewFleetPct)}%${expPenalty > 0 ? ' · Экспедиция −' + expPenalty.toFixed(1) + '%' : ''}</span></div>
+      <div class="row-stat" style="font-size:10px;color:#8b7fd4;"><span>Следующая атака: ${nextAtkLabel}</span><span>Трофеи за отбитие: ~${fmt(lootMetalsEst)} ⚙</span></div>
+      <div class="row-stat" style="font-size:10px;color:${streakNow > 0 ? '#7ee0a8' : '#8b7fd4'};"><span>🔥 Серия отбитий: ${streakNow} (лучшая ${streakBest})</span><span>${nextStreakAt ? ('до щита ещё ' + (nextStreakAt - streakNow) + ' отб. (' + streakHours + ' ч, разово)') : 'щиты серии получены'}</span></div>
       ${shieldActive ? `<div class="row-stat"><span>⭐ Премиум-щит:</span><span style="color:#7ee0a8">100% (вторжения + события)</span></div>` : ''}
+      ${defShieldActive ? `<div class="row-stat"><span>🛡 Щит обороны:</span><span style="color:#7ee0a8">100% против вторжений · ${defShieldLeftH} ч</span></div>` : ''}
       <div class="row-stat" style="font-size:10px;color:#8b7fd4;"><span>Атаки мира:</span><span>раз в ${offlineIntervalH} ч — и без вас, до ${offlineMax} при запустении</span></div>
       <div class="row-stat" style="font-size:10px;color:#ff8a8a;"><span>☠️ Запустение:</span><span>с ${neglectFromLabel} отсутствия — больше атак</span></div>
       <div class="row-stat" style="font-size:10px;color:#8b7fd4;"><span>Кража за атаку:</span><span>до ${maxTheftMin} мин каждого ресурса</span></div>

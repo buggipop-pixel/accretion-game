@@ -118,7 +118,7 @@ function prepareGame(g) {
   S.invasions = [];
   S.lastInvasionCheck = Date.now();
   S.stats = { comets: 0, expeditions: 0, invasionsDefeated: 0, clicks: 0, planets: 0, dailyClaims: 0 };
-  S.fleet = { interceptor: 0, cruiser: 0, dreadnought: 0 };
+  S.fleet = { dreadnought: 0 };
   S.fleetActive = false;
   S.shieldUntil = 0;
   S.settings = { brightness: 1, sound: true, pushEnabled: true };
@@ -196,7 +196,7 @@ function testManualKillReward() {
 function testManualKillNotifiesEnd() {
   const g = createGame();
   const S = prepareGame(g);
-  S.fleet = { interceptor: 0, cruiser: 0, dreadnought: 0 };
+  S.fleet = { dreadnought: 0 };
   S.invasions = [];
   g.spawnInvasion();
   const inv = S.invasions[0];
@@ -259,7 +259,7 @@ function testOfflineReportShortNumbers() {
 function testFleetAlwaysOn() {
   const g = createGame();
   const S = prepareGame(g);
-  S.fleet = { interceptor: 2, cruiser: 0, dreadnought: 0 };
+  S.fleet = { dreadnought: 2 };
   S.fleetActive = false;
   assert('Флот: активен без активации', g.isFleetActive() === true);
   assert('Флот: готов без Автобороны', g.fleetDefenseReady() === true);

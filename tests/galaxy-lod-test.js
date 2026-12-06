@@ -117,7 +117,8 @@ assert('Макро-имена: без повторов на 120 объектах
 const filamentName = context.galaxyMacroName(-1, 0);
 const wallName = context.galaxyMacroName(-2, 0);
 assert('Макро-имя: нить непустая и начинается с «Нить »', !!filamentName && filamentName.indexOf('Нить ') === 0, filamentName);
-assert('Макро-имя: стена непустая и начинается с «Стена »', !!wallName && wallName.indexOf('Стена ') === 0, wallName);
+assert('Макро-имя: стена без дубля префикса («Стена Великая стена»)', !!wallName && wallName.indexOf('Стена Великая') !== 0 && /^(Великая стена|Стена|Комплекс) /.test(wallName), wallName);
+assert('Макро-имя: стена не содержит дважды слово «стена» (кроме названия)', (wallName.match(/\bстен\w*/gi) || []).length <= 1, wallName);
 assert('LOD-мета: ур.-1 — «Нить»', context.galaxyLodMeta(-1).label === 'Нить');
 assert('LOD-мета: ур.-2 — «Стена»', context.galaxyLodMeta(-2).label === 'Стена');
 
@@ -178,6 +179,8 @@ async function testNoDoubleFlareAfter225() {
   assert('Вспышка@225: доступна 8-я по лестнице',
     context.checkPrestigeAvailability() === 8 && context.nextPrestigeRequirement() === 225);
 
+  const formBefore = S.galaxyForm;
+  const seedBefore = S.galaxySeed;
   const origRandom = Math.random;
   Math.random = () => 0.65; // выживает 154 обычных → 155 систем с родной
   try {
@@ -193,8 +196,11 @@ async function testNoDoubleFlareAfter225() {
     context.checkPrestigeAvailability() === 0 && context.nextPrestigeRequirement() === 337,
     'need=' + context.nextPrestigeRequirement() + ' avail=' + context.checkPrestigeAvailability());
   assert('Вспышка@225: облик галактики сменился (форма + сид)',
-    S.galaxySeed > 0 && ['spiral', 'elliptical', 'irregular', 'ring'].indexOf(S.galaxyForm) !== -1,
+    S.galaxySeed > 0 && vm.runInContext('GALAXY_FORMS', context).indexOf(S.galaxyForm) !== -1,
     S.galaxyForm + '/' + S.galaxySeed);
+  // ★ Форма гарантированно другая: раньше случай мог выпасть на ту же самую.
+  assert('Вспышка@225: форма мира сменилась гарантированно', S.galaxyForm !== formBefore, formBefore + ' → ' + S.galaxyForm);
+  assert('Вспышка@225: сид раскладки сменился', S.galaxySeed !== seedBefore, seedBefore + ' → ' + S.galaxySeed);
 }
 
 // ─── Регрессия: после Вспышки нельзя сразу следующую на остатках ───

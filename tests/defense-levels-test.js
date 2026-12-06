@@ -120,7 +120,7 @@ function prepare(g) {
   S.dustTotal = 1e9;
   S.invasionDebuff = { pct: 0, until: 0 };
   S.invasionWaveApplied = null;
-  S.fleet = { interceptor: 0, cruiser: 0, dreadnought: 0 };
+  S.fleet = { dreadnought: 0 };
   S.fleetActive = false;
   S.invasions = [];
   S.lastInvasionCheck = Date.now();
@@ -134,8 +134,9 @@ function setDefense(S, lvl, opts) {
   S.nightConfig.defenseEnabled = opts.enabled !== false;
 }
 
-function activateFleet(S, interceptorCount) {
-  S.fleet = { interceptor: interceptorCount || 30, cruiser: 0, dreadnought: 0 };
+function activateFleet(S, shipCount) {
+  // ★ Верфь теперь выпускает только дредноуты (8000 ⚙ за корабль).
+  S.fleet = { dreadnought: shipCount || 6 };
   S.fleetActive = true;
 }
 
@@ -189,21 +190,21 @@ function testFleetInvestment() {
   const g = createGame();
   const S = prepare(g);
 
-  S.fleet = { interceptor: 1, cruiser: 0, dreadnought: 0 };
-  assert('Стоимость флота: 1 перехватчик = 500 ⚙', g.fleetMetalValue() === 500);
-  S.fleet = { interceptor: 3, cruiser: 1, dreadnought: 1 };
-  assert('Стоимость флота: сумма по всем кораблям', g.fleetMetalValue() === 3 * 500 + 2000 + 8000);
+  S.fleet = { dreadnought: 1 };
+  assert('Стоимость флота: 1 дредноут = 8000 ⚙', g.fleetMetalValue() === 8000);
+  S.fleet = { dreadnought: 3 };
+  assert('Стоимость флота: сумма по всем кораблям', g.fleetMetalValue() === 3 * 8000);
 
   setDefense(S, 5);
-  S.fleet = { interceptor: 10, cruiser: 0, dreadnought: 0 };
+  S.fleet = { dreadnought: 1 };
   S.fleetActive = false;
-  assert('Флот на службе без ручной активации: +10%', close(g.fleetRepelChance(), 0.10));
+  assert('Флот на службе без ручной активации: +16%', close(g.fleetRepelChance(), 0.16));
 
   S.fleetActive = true;
-  assert('10 перехватчиков (5000 ⚙): +10%', close(g.fleetRepelChance(), 0.10));
+  assert('1 дредноут (8000 ⚙): +16%', close(g.fleetRepelChance(), 0.16));
 
-  S.fleet = { interceptor: 60, cruiser: 0, dreadnought: 0 };
-  assert('Флот за 30 000 ⚙: кап +30%', close(g.fleetRepelChance(), 0.30));
+  S.fleet = { dreadnought: 4 };
+  assert('Флот за 32 000 ⚙: кап +30%', close(g.fleetRepelChance(), 0.30));
 
   setDefense(S, 4);
   assert('Флот работает и без обороны ур.5: +30%', close(g.fleetRepelChance(), 0.30));
@@ -214,14 +215,14 @@ function testTotalAndCap() {
   const S = prepare(g);
 
   setDefense(S, 5);
-  S.fleet = { interceptor: 60, cruiser: 0, dreadnought: 0 };
+  S.fleet = { dreadnought: 4 };
   S.fleetActive = true;
   assert('Ур.5 + флот: общий кап 80%', close(g.invasionRepelChance(), 0.80));
 
   setDefense(S, 3);
-  S.fleet = { interceptor: 10, cruiser: 0, dreadnought: 0 };
+  S.fleet = { dreadnought: 1 };
   S.fleetActive = true;
-  assert('Ур.3 + флот: 30% + 10% = 40%', close(g.invasionRepelChance(), 0.40));
+  assert('Ур.3 + флот: 30% + 16% = 46%', close(g.invasionRepelChance(), 0.46));
 }
 
 function testShieldAndExpedition() {
@@ -246,12 +247,12 @@ function testTrophyLevel() {
   S.activeTrophyEffects = [{ type: 'defense_level', value: 5, expiresAt: Date.now() + 3600 * 1000 }];
   assert('Трофей ур.5: +50% к отбитию', close(g.defenseRepelChance(), 0.50));
 
-  S.fleet = { interceptor: 30, cruiser: 0, dreadnought: 0 };
+  S.fleet = { dreadnought: 1 };
   S.fleetActive = true;
-  assert('Трофей ур.5 + флот: 80%', close(g.invasionRepelChance(), 0.80));
+  assert('Трофей ур.5 + флот: 66%', close(g.invasionRepelChance(), 0.66));
 
   S.nightConfig.defenseEnabled = false;
-  assert('Трофей выключен, но флот даёт +30%', close(g.invasionRepelChance(), 0.30));
+  assert('Трофей выключен, но флот даёт +16%', close(g.invasionRepelChance(), 0.16));
 }
 
 function testNoDamageReduction() {
@@ -271,7 +272,7 @@ function testOfflineRepel() {
   const S = prepare(g);
 
   setDefense(S, 5);
-  activateFleet(S, 60); // 30 000 ⚙ → +30%, итого 80%
+  activateFleet(S, 60); // 60 дредноутов → кап флота +30%, итого 80%
 
   withRandom(g, 0.79, () => {
     const out = makeOut();

@@ -15,7 +15,10 @@
 // ═══════════════════════════════════════════════════════════════
 
 // ─── Формы галактик ──────────────────────────────────────────────
-const GALAXY_FORMS = ['spiral', 'elliptical', 'irregular', 'ring'];
+// ★ 8 форм мира вместо 4: каждая Вспышка обязана сменить форму,
+//   а параметры внутри формы (рукава, закрутка, сплюснутость, хвост)
+//   берутся из сида — две спирали тоже не выглядят одинаково.
+const GALAXY_FORMS = ['spiral', 'barred', 'elliptical', 'irregular', 'ring', 'polarRing', 'dwarf', 'tidal'];
 
 // ─── Прайм-реликвии и текущий макро-объект ───────────────────────
 // Лучшая Прайм-система определяется по редкости объекта, а не по доходу:
@@ -260,9 +263,13 @@ function activateSupernova() {
 
   const formNames = {
     spiral: 'Спиральная',
+    barred: 'С перемычкой',
     elliptical: 'Эллиптическая',
     irregular: 'Иррегулярная',
     ring: 'Кольцевая',
+    polarRing: 'Полярное кольцо',
+    dwarf: 'Карликовая',
+    tidal: 'Приливная',
   };
   const order = ['первая', 'вторая', 'третья', 'четвёртая', 'пятая'];
   // ★ Множитель считается от уровня, а не домножается на старый сейв:
@@ -540,9 +547,20 @@ function performSupernova(level) {
     galaxyMultiplier: (typeof prestigeMultiplierFor === 'function')
       ? prestigeMultiplierFor(level)
       : (S.galaxyMultiplier || 1) * (PRESTIGE_CFG.multiplierPerGalaxy || 1.3),
-    galaxyForm: GALAXY_FORMS[Math.floor(Math.random() * GALAXY_FORMS.length)],
+    // ★ Форма мира ОБЯЗАНА смениться: раньше случай мог выпасть на ту же
+    //   самую (1 из 4) и Вспышка выглядела «без изменений».
+    galaxyForm: (function () {
+      const prev = S.galaxyForm || 'spiral';
+      const pool = GALAXY_FORMS.filter(function (f) { return f !== prev; });
+      return pool[Math.floor(Math.random() * pool.length)] || 'spiral';
+    })(),
     // ★ Новый сид раскладки: после Вспышки звёзды встают иначе.
-    galaxySeed: Math.floor(Math.random() * 1e9) + 1,
+    galaxySeed: (function () {
+      const prev = Math.floor(Number(S.galaxySeed) || 0);
+      let next = Math.floor(Math.random() * 1e9) + 1;
+      for (let i = 0; i < 5 && next === prev; i++) next = Math.floor(Math.random() * 1e9) + 1;
+      return next;
+    })(),
     achievements: S.achievements || [],
     singularities: (Number(S.singularities) || 0) + gainedSingularities,
     // ★ Космический след: координаты старого центра + 10 минут жизни.
@@ -577,6 +595,13 @@ function performSupernova(level) {
     // ★ Щит куплен за звёзды и живёт по абсолютной метке времени:
     //   вспышка не должна сжигать остаток оплаченного щита.
     shieldUntil: Math.max(0, Number(S.shieldUntil) || 0),
+    // ★ Щит обороны — тоже оплаченное/заработанное время, не сжигаем.
+    defenseShieldUntil: Math.max(0, Number(S.defenseShieldUntil) || 0),
+    // ★ Серия отбитий — часть привычки игрока, Вспышка её не сжигает.
+    defenseStreak: Math.max(0, Number(S.defenseStreak) || 0),
+    defenseStreakBest: Math.max(0, Number(S.defenseStreakBest) || 0),
+    defenseStreakLastAt: Math.max(0, Number(S.defenseStreakLastAt) || 0),
+    defenseMilestones: (S.defenseMilestones && typeof S.defenseMilestones === 'object') ? Object.assign({}, S.defenseMilestones) : {},
     techLevels: S.techLevels || { astro: 0, quantum: 0, cyber: 0, eng: 0 },
     prestigeLevel: level,
     prestigeRequirementFloor: requirementFloorNext,

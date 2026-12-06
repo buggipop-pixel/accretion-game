@@ -92,6 +92,63 @@ function assert(name, cond, extra) {
     corrupted = e.message;
   }
   assert('Битый конверт → ошибка', corrupted === 'Corrupted compressed cloud save', String(corrupted));
+  // ── Сейв на 2000+ систем: размер и повторные записи ────────
+  {
+    const many = [];
+    for (let i = 0; i < 2050; i++) {
+      const planets = [];
+      const count = 1 + (i % 4);
+      for (let p = 0; p < count; p++) {
+        planets.push({
+          id: i * 10 + p, type: 'terran', level: 3,
+          buildings: [1, 2, 1], mass: 1.25, diameter: 12000,
+          angle: 0.5, speed: 0.002,
+        });
+      }
+      many.push({
+        idx: i, star: 'g2v', type: i === 0 ? 'home' : 'single',
+        systemType: 'single', destroyed: false,
+        name: 'Sys-' + i, planets: planets,
+      });
+    }
+    const big = {};
+    for (let i = 0; i < 2050; i++) {
+      big[i] = many[i];
+    }
+    const bigPayload = {
+      version: 1, saved_at: 1700000000000,
+      data: {
+        stage: 'galaxy', systems: 2050, dust: 1e12, energy: 1e9,
+        planets: many[0].planets, otherSystems: big, playerName: 'BigPlayer',
+      },
+    };
+    const bigRaw = JSON.stringify(bigPayload);
+    const bigEnv = await encodeSaveValue(bigRaw);
+    assert('2000+ систем: конверт меньше исходного минимум в 3 раза',
+      bigEnv.length * 3 < bigRaw.length,
+      'raw=' + bigRaw.length + ' env=' + bigEnv.length);
+    assert('2000+ систем: конверт в пределах 1.5 млн символов',
+      bigEnv.length < 1500000, String(bigEnv.length));
+
+    // ★ Один игрок = один ключ: повторные сейвы перезаписывают значение,
+    //   а не копят историю и бэкапы.
+    const store = new Map();
+    const sizes = [];
+    for (let i = 0; i < 20; i++) {
+      const chunk = JSON.stringify({ version: i + 1, saved_at: 1700000000000 + i, data: bigPayload.data });
+      store.set('cloudsave:42', await encodeSaveValue(chunk));
+      sizes.push(store.get('cloudsave:42').length);
+    }
+    assert('Повторные сейвы: в хранилище ровно один ключ', store.size === 1, String(store.size));
+    // Размер может дрожать на десятки байт (gzip зависит от содержимого),
+    // но не должен расти от сейва к сейву — иначе копится история.
+    assert('Повторные сейвы: размер не растёт',
+      Math.max.apply(null, sizes) - Math.min.apply(null, sizes) < 512 &&
+      sizes[sizes.length - 1] <= sizes[0] + 512,
+      sizes[0] + '..' + sizes[sizes.length - 1]);
+    const restoredBig = await decodeSaveValue(bigEnv);
+    assert('2000+ систем: распаковка точная', restoredBig === bigRaw);
+  }
 
   // ── Итог ────────────────────────────────────────────────────
   console.log('========================================');

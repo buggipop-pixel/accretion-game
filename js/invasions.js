@@ -195,7 +195,10 @@ window.invasionClickDamage = invasionClickDamage;
 function spawnInvasion() {
   const now = Date.now();
   // Премиум-щит: пока активен, вторжения не создаются вообще.
+  // ★ Премиум-щит и щит обороны останавливают вторжения; события мира
+  //   закрывает только премиум-щит (см. isShieldActive).
   if ((typeof isShieldActive === 'function') ? isShieldActive(now) : (S.shieldUntil && S.shieldUntil > now)) return;
+  if (typeof isDefenseShieldActive === 'function' && isDefenseShieldActive(now)) return;
   const tierKey = rollInvasionTier();
   const tier = INVASION_CFG.tiers[tierKey];
 
@@ -479,12 +482,183 @@ function applyEnemyFireToFleet(inv, dt) {
 }
 window.applyEnemyFireToFleet = applyEnemyFireToFleet;
 
+// ══════════════════════════════════════════════════════════════
+//  РЕВОРК ОБОРОНЫ: НАГРАДЫ ЗА ОТБИТИЕ И СЕРИЯ
+//  Раньше оборона только СПАСАЛА от потери — её легко было забыть.
+//  Теперь защита платит лутом, серия отбитий даёт щит, а крупная
+//  потеря сама выдаёт передышку (щит как награда, а не товар).
+// ══════════════════════════════════════════════════════════════
+
+function invTierOf(inv) {
+  const key = (inv && inv.tierKey) || 'raid';
+  return (INVASION_CFG.tiers && INVASION_CFG.tiers[key]) || INVASION_CFG.tiers.raid || {};
+}
+
+// Валюта начисляется через потолок хранилища, чтобы лут не ломал баланс.
+function addMetalsSafe(amount) {
+  const add = Math.max(0, Number(amount) || 0);
+  if (!(add > 0)) return 0;
+  const cur = Math.max(0, Number(S.metalAmount) || 0);
+  const cap = (typeof metalsCap === 'function') ? Number(metalsCap()) : Infinity;
+  const limit = Number.isFinite(cap) && cap > 0 ? Math.max(cur, cap) : cur + add;
+  const next = Math.min(cur + add, limit);
+  S.metalAmount = next;
+  return Math.max(0, next - cur);
+}
+
+function defenseStreakValue() {
+  return Math.max(0, Math.floor(Number(S.defenseStreak) || 0));
+}
+
+// Выдаёт бесплатный щит на порогах серии (3/6/9 отбитий).
+function grantStreakShield(now) {
+  const cfg = (INVASION_CFG && INVASION_CFG.streak) || {};
+  const hours = Math.max(0, Number((cfg.milestones || {})[defenseStreakValue()]) || 0);
+  if (!(hours > 0)) return 0;
+  // ★ Пороги серии — РАЗОВАЯ награда за всю галактику. Иначе «дойти до 9»
+  //   можно по кругу и бесплатный щит начнёт заменять платный премиум-щит.
+  if (!S.defenseMilestones || typeof S.defenseMilestones !== 'object') S.defenseMilestones = {};
+  if (S.defenseMilestones[defenseStreakValue()]) return 0;
+  S.defenseMilestones[defenseStreakValue()] = true;
+  // ★ Щит серии пишется в defenseShieldUntil — он закрывает ТОЛЬКО вторжения.
+  const before = Number(S.defenseShieldUntil) || 0;
+  const until = Math.max(before, now + hours * 3600 * 1000);
+  S.defenseShieldUntil = until;
+  const extended = until > before;
+  if (typeof toast === 'function') {
+    toast('🔥 Серия отбитий ' + defenseStreakValue(),
+      extended ? ('🛡 Щит обороны на ' + hours + ' ч (только вторжения)') : '🛡 Щит обороны уже активен — остаток сохранён');
+  }
+  if (typeof addEvent === 'function') {
+    addEvent('defense_active', 'Серия отбитий ' + defenseStreakValue() + ' — ' +
+      (extended ? ('щит обороны на ' + hours + ' ч (только вторжения)') : 'щит обороны уже активен, остаток сохранён'), {
+      meta: { source: 'live', defenseStreak: defenseStreakValue(), shieldHours: hours, shieldExtended: extended, shieldScope: 'invasions' }
+    });
+  }
+  return extended ? hours : 0;
+}
+
+// Лут за отбитие: доля от того, что налёт мог унести. Для отбоя
+// до высадки налета нет — платим фиксированные минуты добычи.
+function grantRepelLoot(inv, now) {
+  const cfg = (INVASION_CFG && INVASION_CFG.repelLoot) || {};
+  let metals = 0;
+  let dust = 0;
+  if (inv) {
+    const tier = invTierOf(inv);
+    const share = Math.max(0, Math.min(1, Number(cfg.share) || 0));
+    const minutes = Math.max(0, Number(tier.theftMin) || 0);
+    metals = (typeof metalsPerSec === 'function' ? metalsPerSec() : 0) * minutes * 60 * share;
+    dust = (typeof dustPerSec === 'function' ? dustPerSec() : 0) * minutes * 60 * share;
+  } else {
+    const mm = Math.max(0, Number(cfg.metalsMinutes) || 0);
+    const dm = Math.max(0, Number(cfg.dustMinutes) || 0);
+    metals = (typeof metalsPerSec === 'function' ? metalsPerSec() : 0) * mm * 60;
+    dust = (typeof dustPerSec === 'function' ? dustPerSec() : 0) * dm * 60;
+  }
+  const gotMetals = addMetalsSafe(metals);
+  const gotDust = Math.max(0, Math.floor(dust));
+  if (gotDust > 0) {
+    S.dust = Math.max(0, Number(S.dust) || 0) + gotDust;
+    S.dustTotal = Math.max(0, Number(S.dustTotal) || 0) + gotDust;
+  }
+  if (!S.stats) S.stats = {};
+  S.stats.repelLootMetals = Math.max(0, Number(S.stats.repelLootMetals) || 0) + gotMetals;
+  S.stats.repelLootDust = Math.max(0, Number(S.stats.repelLootDust) || 0) + gotDust;
+  if ((gotMetals > 0 || gotDust > 0) && typeof toast === 'function') {
+    const f = (typeof fmt === 'function') ? fmt : function (n) { return String(Math.floor(n)); };
+    toast('💰 Трофеи за отбитие', '+' + f(gotMetals) + ' ⚙' + (gotDust > 0 ? ' · +' + f(gotDust) + ' ✦' : ''));
+  }
+  return { metals: gotMetals, dust: gotDust };
+}
+
+function bumpDefenseStreak(now) {
+  S.defenseStreak = defenseStreakValue() + 1;
+  S.defenseStreakLastAt = now;
+  S.defenseStreakBest = Math.max(Math.floor(Number(S.defenseStreakBest) || 0), S.defenseStreak);
+  grantStreakShield(now);
+  return S.defenseStreak;
+}
+
+// Один пропуск не должен сжигать длинную серию: в пределах grace
+// серия уменьшается на 1, иначе сбрасывается полностью.
+function breakDefenseStreak(now) {
+  if (defenseStreakValue() <= 0) return 0;
+  const cfg = (INVASION_CFG && INVASION_CFG.streak) || {};
+  const grace = Math.max(0, Number(cfg.graceMs) || 0);
+  const last = Math.max(0, Number(S.defenseStreakLastAt) || 0);
+  S.defenseStreak = (grace > 0 && last > 0 && now - last <= grace)
+    ? Math.max(0, defenseStreakValue() - 1)
+    : 0;
+  return S.defenseStreak;
+}
+
+// Доля потерянного склада: считаем по самому пострадавшему ресурсу.
+function lostStorageShare(inv) {
+  const share = function (cur, lost) {
+    const l = Math.max(0, Number(lost) || 0);
+    const pre = Math.max(0, Number(cur) || 0) + l;
+    return pre > 0 ? l / pre : 0;
+  };
+  return Math.max(
+    share(S.dust, inv && inv.stolen),
+    share(S.energy, inv && inv.drainedEnergy),
+    share(S.civLevel, inv && inv.drainedCiv),
+    share(S.metalAmount, inv && inv.stolenMetals)
+  );
+}
+
+// «Щит-передышка»: если налёт всё же сорвал ≥30% склада, даём 6 ч
+// защиты. Это награда за потерю, а не ещё один товар в магазине.
+function grantLossShield(inv, now) {
+  const cfg = (INVASION_CFG && INVASION_CFG.lossShield) || {};
+  const hours = Math.max(0, Number(cfg.hours) || 0);
+  if (!(hours > 0)) return 0;
+  // ★ Не перекрываем ни премиум-щит, ни уже активный щит обороны.
+  if ((Number(S.shieldUntil) || 0) > now) return 0;
+  if ((Number(S.defenseShieldUntil) || 0) > now) return 0;
+  const need = Math.max(0, Number(cfg.thresholdShare) || 0);
+  if (lostStorageShare(inv) < need) return 0;
+  S.defenseShieldUntil = now + hours * 3600 * 1000;
+  if (typeof toast === 'function') toast('🛡 Щит-передышка', 'Потеряли склад — защита от вторжений на ' + hours + ' ч');
+  if (typeof addEvent === 'function') {
+    addEvent('defense_active', 'Крупная потеря — выдан щит обороны на ' + hours + ' ч (только вторжения)', {
+      meta: { source: 'live', shieldHours: hours, shieldScope: 'invasions' }
+    });
+  }
+  return hours;
+}
+
+// Ближайшее время до следующей попытки вторжения (минимум интервала).
+// HUD использует это, чтобы показать угрозу заранее.
+function nextInvasionEtaMs(now) {
+  now = Number(now) || Date.now();
+  if (S.stage !== 'system' && S.stage !== 'galaxy') return 0;
+  if (hasActiveInvasions()) return 0;
+  const last = Number(S.lastInvasionCheck) || 0;
+  if (!last) return 0;
+  const min = Math.max(0, Number(INVASION_CFG.intervalMin) || 0);
+  return Math.max(0, min - Math.max(0, now - last));
+}
+window.nextInvasionEtaMs = nextInvasionEtaMs;
+window.grantRepelLoot = grantRepelLoot;
+window.bumpDefenseStreak = bumpDefenseStreak;
 // ─── Тик вторжений ──────────────────────────────────────────────
 // ★ Единая точка завершения вторжения: и Telegram-пуш, и запись в журнал.
 //   Раньше журнал получал только «атакована система» (invasion_spawn),
 //   а итог — отбито/прорвалось и потери — видел только Telegram.
 function reportInvasionEnd(inv, outcome) {
   if (!inv) return;
+  const now = Date.now();
+  // ★ Реворк: награды за отбитие/серию и щит за крупную потерю
+  //   начисляются ДО журнального guard-а, иначе без addEvent они терялись бы.
+  if (outcome === 'defeated') {
+    grantRepelLoot(inv, now);
+    bumpDefenseStreak(now);
+  } else if (outcome === 'breached') {
+    breakDefenseStreak(now);
+    grantLossShield(inv, now);
+  }
   if (typeof notifyInvasionEnd === 'function') notifyInvasionEnd(inv, outcome);
   if (typeof addEvent !== 'function') return;
   const short = (typeof invasionOutcomeShort === 'function')
@@ -537,7 +711,12 @@ function tickInvasions(dt) {
         const defLvl = (typeof activeDefenseLevel === 'function') ? activeDefenseLevel(now) : (S.nightDefenseLevel || 0);
         const defPct = Math.round(defLvl * (Number(INVASION_CFG.repelDefensePerLevel) || 0.10) * 100);
         const fleetPct = (typeof fleetRepelChance === 'function') ? Math.round(fleetRepelChance(now) * 100) : 0;
-        if (typeof addEvent === 'function') addEvent('invasion_repelled', 'Атака отбита до высадки: Автоборона ур.' + defLvl + ' (+' + defPct + '%), флот (+' + fleetPct + '%), итого ' + repelPct + '% · потерь нет', { meta: { systemIdx: S.activeSystemIdx, defenseLevel: defLvl, defensePct: defPct, fleetPct: fleetPct, repelPercent: repelPct, systemName: S.systemName || 'Родная' } });
+        // ★ Награды за отбитие: трофейный лут + серия + зачёт ачивки.
+        const loot = grantRepelLoot(null, now);
+        bumpDefenseStreak(now);
+        if (!S.stats) S.stats = {};
+        S.stats.invasionsDefeated = (S.stats.invasionsDefeated || 0) + 1;
+        if (typeof addEvent === 'function') addEvent('invasion_repelled', 'Атака отбита до высадки: Автоборона ур.' + defLvl + ' (+' + defPct + '%), флот (+' + fleetPct + '%), итого ' + repelPct + '% · потерь нет · трофеи +' + Math.floor(loot.metals) + ' ⚙', { meta: { systemIdx: S.activeSystemIdx, defenseLevel: defLvl, defensePct: defPct, fleetPct: fleetPct, repelPercent: repelPct, defenseStreak: defenseStreakValue(), lootMetals: Math.floor(loot.metals), lootDust: Math.floor(loot.dust), systemName: S.systemName || 'Родная' } });
       } else if (Math.random() < INVASION_CFG.chance) {
         spawnInvasion();
       }

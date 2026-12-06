@@ -119,7 +119,7 @@ function prepareGame(g, opts) {
   S.invasions = [];
   S.lastInvasionCheck = Date.now();
   S.stats = { comets: 0, expeditions: 0, invasionsDefeated: 0, clicks: 0, planets: 0, dailyClaims: 0 };
-  S.fleet = { interceptor: 0, cruiser: 0, dreadnought: 0 };
+  S.fleet = { dreadnought: 0 };
   S.fleetActive = false;
   S.nightConfig = { mode: 'balanced', defenseEnabled: true, cometHours: 0, expeditionPercent: 0 };
   S.nightDefenseLevel = 0;
@@ -157,7 +157,7 @@ function testFleetReadyWithShips() {
 
   assert('Флот: без кораблей не готов', g.fleetDefenseReady() === false);
 
-  S.fleet = { interceptor: 1, cruiser: 0, dreadnought: 0 };
+  S.fleet = { dreadnought: 1 };
   activateDefense(S, 0);
   assert('Флот: с кораблями готов без Автобороны', g.fleetDefenseReady() === true);
   assert('Флот: уровень Автобороны не требуется', g.fleetDefenseLevelReq() === 0);
@@ -167,10 +167,10 @@ function testFleetAlwaysActive() {
   const g = createGame();
   const S = prepareGame(g);
 
-  S.fleet = { interceptor: 3, cruiser: 0, dreadnought: 0 };
+  S.fleet = { dreadnought: 3 };
   assert('Флот: активен без тумблера', g.isFleetActive() === true);
 
-  S.fleet = { interceptor: 0, cruiser: 0, dreadnought: 0 };
+  S.fleet = { dreadnought: 0 };
   assert('Флот: без кораблей не активен', g.isFleetActive() === false);
 }
 
@@ -183,7 +183,7 @@ function testShipsHaveHp() {
 function testFleetAutoDefendsWithoutToggle() {
   const g = createGame();
   const S = prepareGame(g);
-  S.fleet = { interceptor: 10, cruiser: 0, dreadnought: 0 };
+  S.fleet = { dreadnought: 4 };
   S.fleetActive = false;
   S.invasions = [makeInvasion(g, 3)];
 
@@ -196,7 +196,7 @@ function testFleetAutoDefendsWithoutToggle() {
 function testFleetDestroysInvasion() {
   const g = createGame();
   const S = prepareGame(g);
-  S.fleet = { interceptor: 10, cruiser: 0, dreadnought: 0 };
+  S.fleet = { dreadnought: 4 };
   activateDefense(S, 5);
   S.fleetActive = true;
   S.invasions = [makeInvasion(g, 3)];
@@ -211,7 +211,7 @@ function testFleetDestroysInvasion() {
 function testFleetStaysActiveWithoutDefense() {
   const g = createGame();
   const S = prepareGame(g);
-  S.fleet = { interceptor: 3, cruiser: 0, dreadnought: 0 };
+  S.fleet = { dreadnought: 3 };
   activateDefense(S, 5, -1); // Автоборона уже истекла
   S.fleetActive = true;
 

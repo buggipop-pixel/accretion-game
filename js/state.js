@@ -29,7 +29,7 @@ const S = {
   dust: 0, dustTotal: 0,
   energy: 0, civLevel: 0,
   metalAmount: 0,
-  fleet: { interceptor: 0, cruiser: 0, dreadnought: 0 }, // Верфь: купленные корабли
+  fleet: { dreadnought: 0 }, // Верфь: купленные корабли (только дредноуты)
   fleetActive: false, // Флот включён в бой (нужна активная Автоборона ур.5)
   storageLevels: { dust: 1, energy: 1, civ: 1 },
   storageProgress: { dust: 0, energy: 0, civ: 0 },
@@ -76,6 +76,15 @@ const S = {
   nightDefenseLevel: 0,
   nightDefenseExpiresAt: 0,
   shieldUntil: 0,
+  // ★ Щит Активной обороны: только против ВТОРЖЕНИЙ (премиум-щит выше
+  //   закрывает и вторжения, и мировые события).
+  defenseShieldUntil: 0,
+  // ★ Серия отбитий: защита платит лутом, серия даёт бесплатный щит.
+  defenseStreak: 0,
+  defenseStreakBest: 0,
+  defenseStreakLastAt: 0,
+  // ★ Пороги серии (3/6/9) — РАЗОВЫЕ награды: повторно щит не выдают.
+  defenseMilestones: {},
   offlineAttacksDone: 0,
   trophyContracts: [],
   activeTrophyEffects: [],
@@ -116,6 +125,7 @@ const S = {
   stats: { comets: 0, expeditions: 0, invasionsDefeated: 0, clicks: 0, planets: 0, dailyClaims: 0 },
   dailyProgress: {},
   dailyClaimed: {},
+  dailyBonusClaimed: false,
   dailyDayIndex: 0,
   lastDailyReset: 0,
 
@@ -167,7 +177,7 @@ function resetStateValues() {
   S.evolutionPopupSuspended = false;
   S.dust = 0; S.dustTotal = 0;
   S.energy = 0; S.civLevel = 0; S.metalAmount = 0;
-  S.fleet = { interceptor: 0, cruiser: 0, dreadnought: 0 };
+  S.fleet = { dreadnought: 0 };
   S.fleetActive = false;
   S.storageLevels = { dust: 1, energy: 1, civ: 1 };
   S.storageProgress = { dust: 0, energy: 0, civ: 0 };
@@ -195,6 +205,7 @@ function resetStateValues() {
   S.nightDefenseLevel = 0;
   S.nightDefenseExpiresAt = 0;
   S.shieldUntil = 0;
+  S.defenseShieldUntil = 0;
   S.offlineAttacksDone = 0;
   S.trophyContracts = [];
   S.activeTrophyEffects = [];
@@ -216,6 +227,7 @@ function resetStateValues() {
   S.stats = { comets: 0, expeditions: 0, invasionsDefeated: 0, clicks: 0, planets: 0, dailyClaims: 0 };
   S.dailyProgress = {};
   S.dailyClaimed = {};
+  S.dailyBonusClaimed = false;
   S.dailyDayIndex = 0;
   S.lastDailyReset = 0;
 
@@ -307,6 +319,15 @@ function isShieldActive(now) {
   return !!(S && Number(S.shieldUntil) > ts);
 }
 window.isShieldActive = isShieldActive;
+
+// ★ Щит обороны: действует ТОЛЬКО против вторжений, события мира его
+//   не видят — их закрывает только премиум-щит за звёзды.
+function isDefenseShieldActive(now) {
+  const t = Number(now);
+  const ts = (isFinite(t) && t > 0) ? t : Date.now();
+  return !!(S && Number(S.defenseShieldUntil) > ts);
+}
+window.isDefenseShieldActive = isDefenseShieldActive;
 
 // ═══════════════════════════════════════════════════════════════
 //  ПЕРЕКЛЮЧЕНИЕ СИСТЕМ (с сохранением Прайм-объектов)
@@ -626,6 +647,10 @@ function saveGame(opts) {
       // Ночной режим и защита
       nightConfig: S.nightConfig, nightDefenseLevel: S.nightDefenseLevel,
       nightDefenseExpiresAt: S.nightDefenseExpiresAt, shieldUntil: S.shieldUntil,
+      defenseShieldUntil: S.defenseShieldUntil,
+      defenseStreak: S.defenseStreak, defenseStreakBest: S.defenseStreakBest,
+      defenseStreakLastAt: S.defenseStreakLastAt,
+      defenseMilestones: S.defenseMilestones,
       offlineAttacksDone: S.offlineAttacksDone, trophyContracts: S.trophyContracts,
       activeTrophyEffects: S.activeTrophyEffects,
 
@@ -658,7 +683,7 @@ function saveGame(opts) {
       galaxyZoomLevel: S.galaxyZoomLevel,
       singularities: S.singularities,
       cosmicTrail: S.cosmicTrail,
-      stats: S.stats, dailyProgress: S.dailyProgress, dailyClaimed: S.dailyClaimed, lastDailyReset: S.lastDailyReset,
+      stats: S.stats, dailyProgress: S.dailyProgress, dailyClaimed: S.dailyClaimed, dailyBonusClaimed: S.dailyBonusClaimed, lastDailyReset: S.lastDailyReset,
       dailyDayIndex: S.dailyDayIndex,
       
       // Лор и Журнал
@@ -761,11 +786,24 @@ function loadGame(localDataOverride) {
     if (!S.invasionDebuff || typeof S.invasionDebuff !== 'object') S.invasionDebuff = { pct: 0, until: 0 };
     if (typeof S.saveVersion !== 'number') S.saveVersion = 0;
     if (!S.fleet || typeof S.fleet !== 'object' || Array.isArray(S.fleet)) {
-      S.fleet = { interceptor: 0, cruiser: 0, dreadnought: 0 };
+      S.fleet = { dreadnought: 0 };
     }
+    // ★ Верфь выпускает только дредноуты. Корабли старых сейвов
+    //   (перехватчики/крейсеры) пересчитываем в дредноуты по вложенным
+    //   металлам — покупки игрока не пропадают.
+    const legacyFleet = S.fleet;
+    S.fleet = { dreadnought: 0 };
     for (const shipKey in FLEET_CFG.ships) {
-      const n = Number(S.fleet[shipKey]);
+      const n = Number(legacyFleet[shipKey]);
       S.fleet[shipKey] = Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+    }
+    const legacyCfg = (FLEET_CFG && FLEET_CFG.legacyValue) || {};
+    const legacyValue =
+      Math.max(0, Number(legacyFleet.interceptor) || 0) * Math.max(0, Number(legacyCfg.interceptor) || 0) +
+      Math.max(0, Number(legacyFleet.cruiser) || 0) * Math.max(0, Number(legacyCfg.cruiser) || 0);
+    const legacyUnit = Math.max(0, Number(legacyCfg.unit) || 0);
+    if (legacyValue > 0 && legacyUnit > 0) {
+      S.fleet.dreadnought = (Number(S.fleet.dreadnought) || 0) + Math.max(1, Math.round(legacyValue / legacyUnit));
     }
     if (typeof S.fleetActive !== 'boolean') S.fleetActive = false;
     if (!S.dailyReward || typeof S.dailyReward !== 'object') S.dailyReward = { day: 0, lastClaimed: 0, lastClaimedDay: 0 };
@@ -836,7 +874,14 @@ function loadGame(localDataOverride) {
       S.prestigeRequirementFloor = Math.ceil(S.prestigeRequirementFloor);
     }
     if (typeof S.galaxies !== 'number') S.galaxies = 1;
-    if (!S.galaxyForm) S.galaxyForm = 'spiral';
+    // ★ Валидируем форму мира: неизвестное значение (старый/битый сейв)
+    //   откатываем к спирали, чтобы раскладка и подписи не расходились.
+    if (!S.galaxyForm || typeof S.galaxyForm !== 'string') S.galaxyForm = 'spiral';
+    {
+      const knownForms = (typeof GALAXY_FORMS !== 'undefined' && Array.isArray(GALAXY_FORMS))
+        ? GALAXY_FORMS : ['spiral', 'elliptical', 'irregular', 'ring'];
+      if (knownForms.indexOf(S.galaxyForm) === -1) S.galaxyForm = 'spiral';
+    }
     // ★ Сид раскладки: старые сейвы без него получают случайный однажды.
     if (typeof S.galaxySeed !== 'number' || !isFinite(S.galaxySeed) || S.galaxySeed <= 0) {
       S.galaxySeed = Math.floor(Math.random() * 1e9) + 1;
@@ -889,6 +934,7 @@ function loadGame(localDataOverride) {
     if (typeof S.stats.dailyClaims !== 'number') S.stats.dailyClaims = 0;
     if (!S.dailyProgress || typeof S.dailyProgress !== 'object') S.dailyProgress = {};
     if (!S.dailyClaimed || typeof S.dailyClaimed !== 'object') S.dailyClaimed = {};
+    if (typeof S.dailyBonusClaimed !== 'boolean') S.dailyBonusClaimed = false;
     if (typeof S.lastDailyReset !== 'number') S.lastDailyReset = 0;
     if (typeof S.dailyDayIndex !== 'number') S.dailyDayIndex = 0;
     if (typeof S.boosterDay !== 'number') S.boosterDay = 0;
@@ -951,6 +997,11 @@ function loadGame(localDataOverride) {
     if (typeof S.nightDefenseLevel !== 'number') S.nightDefenseLevel = 0;
     if (typeof S.nightDefenseExpiresAt !== 'number') S.nightDefenseExpiresAt = 0;
     if (typeof S.shieldUntil !== 'number') S.shieldUntil = 0;
+    if (typeof S.defenseShieldUntil !== 'number') S.defenseShieldUntil = 0;
+    if (typeof S.defenseStreak !== 'number') S.defenseStreak = 0;
+    if (typeof S.defenseStreakBest !== 'number') S.defenseStreakBest = 0;
+    if (typeof S.defenseStreakLastAt !== 'number') S.defenseStreakLastAt = 0;
+    if (!S.defenseMilestones || typeof S.defenseMilestones !== 'object' || Array.isArray(S.defenseMilestones)) S.defenseMilestones = {};
     if (typeof S.offlineAttacksDone !== 'number') S.offlineAttacksDone = 0;
     if (!Array.isArray(S.trophyContracts)) S.trophyContracts = [];
     if (!Array.isArray(S.activeTrophyEffects)) S.activeTrophyEffects = [];

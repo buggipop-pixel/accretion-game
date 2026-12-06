@@ -521,6 +521,45 @@
       return '<span class="chip ' + cls + '">' + esc(label) + '</span>';
     }
 
+    // ★ Числа из evidence — человеческим текстом. Сырой JSON остаётся ниже:
+    // фронт не должен заставлять админа самому искать expectedPerHour.
+    function alertWindowText(ms) {
+      const n = Math.max(0, num(ms));
+      if (!n) return '';
+      if (n < 60 * 1000) return Math.max(1, Math.round(n / 1000)) + ' с';
+      if (n < 3600 * 1000) return Math.round(n / 60000) + ' мин';
+      return (n / 3600000).toFixed(1).replace(/\.0$/, '') + ' ч';
+    }
+
+    function alertEvidenceLines(ev) {
+      if (!ev || typeof ev !== 'object') return [];
+      const lines = [];
+      const unit = ev.unit ? ' ' + ev.unit : '';
+      const add = function(label, value) {
+        if (value !== null && value !== undefined && value !== '') lines.push(label + ': ' + value);
+      };
+      if (ev.field) add('Поле', ev.label ? ev.label + ' (' + ev.field + ')' : ev.field);
+      if (typeof ev.expectedPerHour === 'number') add('Мог получить в час', fmt(num(ev.expectedPerHour)) + unit);
+      if (typeof ev.allowedForWindow === 'number' && ev.allowedForWindow > 0) add('Допустимо за окно', fmt(num(ev.allowedForWindow)) + unit);
+      if (typeof ev.actualGain === 'number') add('Фактически', fmt(num(ev.actualGain)) + unit);
+      if (typeof ev.delta === 'number' && ev.delta > 0) add('Превышение', fmt(num(ev.delta)) + unit);
+      if (typeof ev.ratio === 'number') add('Во сколько раз больше', esc(String(ev.ratio)) + '×');
+      if (ev.windowMs) add('Окно', alertWindowText(ev.windowMs));
+      if (ev.legacy) add('Старая запись', 'числа не сохранялись');
+      return lines;
+    }
+
+    function renderAlertEvidence(ev) {
+      if (!ev || typeof ev !== 'object' || !Object.keys(ev).length) return '';
+      const lines = alertEvidenceLines(ev);
+      const readable = lines.length
+        ? '<div class="note" style="margin:8px 0;">' + lines.map(esc).join('<br>') + '</div>'
+        : '';
+      return '<details style="margin-top:8px;"><summary style="cursor:pointer;">Доказательства и числа</summary>'
+        + readable
+        + '<pre style="white-space:pre-wrap; font-size:12px; margin:8px 0 0;">' + esc(JSON.stringify(ev, null, 2)) + '</pre></details>';
+    }
+
     function renderAlerts() {
       const list = document.getElementById('alertsList');
       if (!list) return;
@@ -529,10 +568,7 @@
         return;
       }
       list.innerHTML = fraudAlerts.map(function(a) {
-        const evidence = (a.evidence && Object.keys(a.evidence).length)
-          ? '<details style="margin-top:8px;"><summary style="cursor:pointer;">Доказательства и числа</summary>'
-            + '<pre style="white-space:pre-wrap; font-size:12px; margin:8px 0 0;">' + esc(JSON.stringify(a.evidence, null, 2)) + '</pre></details>'
-          : '';
+        const evidence = renderAlertEvidence(a.evidence);
         const fields = Array.isArray(a.fields) && a.fields.length
           ? '<div class="note"><b>Поля:</b> ' + esc(a.fields.map(function(f) {
               return (f.label || f.field) + ': ' + fmt(num(f.client)) + ' (кошелёк ' + fmt(num(f.wallet)) + ')';
@@ -1546,10 +1582,7 @@
                     return (f.label || f.field) + ': ' + fmt(num(f.client)) + ' (кошелёк ' + fmt(num(f.wallet)) + ')';
                   }).join(' · ')) + '</div>'
                 : '';
-              const evidence = (a.evidence && Object.keys(a.evidence).length)
-                ? '<details style="margin-top:8px;"><summary style="cursor:pointer;">Доказательства</summary>'
-                  + '<pre style="white-space:pre-wrap;font-size:12px;margin:8px 0 0;">' + esc(JSON.stringify(a.evidence, null, 2)) + '</pre></details>'
-                : '';
+              const evidence = renderAlertEvidence(a.evidence);
               return '<div style="border-top:1px solid var(--line-soft);padding-top:10px;margin-top:10px;">'
                 + '<div class="chips" style="margin-bottom:6px;">'
                 + alertSeverityChip(a.severity)

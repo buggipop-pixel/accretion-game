@@ -6,14 +6,14 @@ import express from 'express';
 import {
   validateInitData as validateInitDataCore,
   validateSaveData,
-  detectSaveAnomalies,
+  detectSaveAnomalyDetails,
 } from './lib/save-validation.js';
 import { createGameCore } from './lib/game-core.js';
 import { buildInvasionNotice, offlineSystemName, offlineWaveTargetLabel } from './lib/attack-notices.js';
 import { collectNotices, sleepNotice, buildDigest, formatNumber } from './lib/push-notices.js';
 import {
   nextShieldEntitlement, overlayShieldEntitlement, isShieldSuspicious,
-  clampShield,
+  clampShield, MISSION_SHIELD_MAX_MS,
   nextBoosterUntil, overlayBoosterEntitlement, clampBooster,
 } from './lib/economy-actions.js';
 import {
@@ -35,7 +35,10 @@ import { summarizeSave } from './lib/admin-summary.js';
 // ★ Сжатие облачных сейвов: JSON жмётся в 5–15 раз, и трафик Upstash
 //   (главный лимит free-тарифа) падает во столько же раз.
 import { isSaveKey, encodeSaveValue, decodeSaveValue } from './lib/save-codec.js';
-import { createFraudAlert, mergeFraudAlerts, alertsFromRecord, summarizeFraudAlerts } from './lib/fraud-alerts.js';
+import {
+  createFraudAlert, mergeFraudAlerts, alertsFromRecord, summarizeFraudAlerts,
+  describeGain, gainEvidence, formatAmount, formatWindow, FRAUD_UNITS,
+} from './lib/fraud-alerts.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import TelegramBot from 'node-telegram-bot-api';
@@ -471,7 +474,16 @@ function upstashHttpError(status, detail) {
 
 async function redisGet(key) {
   const url = `${REDIS_URL}/get/${encodeURIComponent(key)}`;
-  const r = await fetch(url, { headers: { Authorization: `Bearer ${REDIS_TOKEN}` } });
+  // ★ Мягкое чтение: сетевой сбой/таймаут Upstash — это null, а не исключение.
+  //   Иначе любой необязательный GET (лимиты, кошелёк, счётчики) ронял бы
+  //   весь /api/save в 500 вместо честного 503/локального продолжения.
+  let r;
+  try {
+    r = await fetch(url, { headers: { Authorization: `Bearer ${REDIS_TOKEN}` } });
+  } catch (e) {
+    console.warn(`[redis] GET ${key} → ${e.message}`);
+    return null;
+  }
   if (!r.ok) {
     const detail = await upstashErrorDetail(r);
     console.warn(`[redis] GET ${key} → ${upstashHttpError(r.status, detail).message}`);
@@ -837,49 +849,171 @@ async function recordFraudAlerts(userId, alerts) {
   }
 }
 
+// ─── Количественные оповещения: цифры вместо «что-то не сошлось» ──
+const RATE_KEY_BY_FIELD = {
+  dust: 'dust', dustTotal: 'dust',
+  energy: 'energy', metalAmount: 'metals', civLevel: 'civ',
+};
+const LEGITIMATE_BY_FIELD = {
+  dust: 'пассивный доход планет, клики, миссии и награды',
+  dustTotal: 'только рост от пассивки, кликов, миссий и наград',
+  energy: 'пассивный доход и награды',
+  metalAmount: 'производство металлов на системах и награды',
+  civLevel: 'только уровни цивилизации, оплаченные пылью и энергией',
+};
+
+function expectedPerHourFor(field, rates) {
+  const key = RATE_KEY_BY_FIELD[field] || 'dust';
+  const rate = Math.max(0, Number(rates && rates[key]) || 0);
+  return rate * 3600;
+}
+
 function walletAlertsFromFindings(findings, ctx) {
   const context = ctx || {};
   return (Array.isArray(findings) ? findings : []).map(function(f) {
     const field = String(f.field || 'dust');
     const label = WALLET_FIELD_LABELS[field] || field;
+    const unit = FRAUD_UNITS[field] || '';
     const before = Number(f.wallet) || 0;
     const after = Number(f.client) || 0;
+    const expectedPerHour = expectedPerHourFor(field, context.rates);
+    const windowMs = Math.max(0, Number(context.windowMs) || 0);
+
     if (f.code === 'wallet_invalid_value') {
       return createFraudAlert({
         code: 'wallet_invalid_value',
         severity: 'medium',
         title: '🧾 Некорректное значение в сейве',
-        reason: `Клиент прислал ${field} = ${JSON.stringify(f.client)} (${label}). Сервер принял 0, но прогресс не откатывал.`,
-        method: 'Повреждённый сейв, ручная правка localStorage или баг клиентской формулы.',
+        reason: `Клиент прислал ${field} = ${JSON.stringify(f.client)} (${label}); ` +
+          `сервер принял 0, хотя легальный доход — ${formatAmount(expectedPerHour)} ${unit}/ч. ` +
+          `Баланс до проверки: ${formatAmount(before)} ${unit}.`,
+        method: 'Повреждённый сейв, ручная правка localStorage или баг клиентской формулы. ' +
+          'Легально: ' + (LEGITIMATE_BY_FIELD[field] || 'обычный игровой доход') + '.',
         fields: [{ field: field, label: label, wallet: before, client: f.client, accepted: 0 }],
-        evidence: context,
+        evidence: Object.assign({}, context, {
+          field: field, label: label, unit: unit,
+          expectedPerHour: expectedPerHour, actualGain: 0, windowMs: windowMs,
+          ratio: null, accepted: 0, reportedValue: f.client,
+        }),
         at: Date.now(),
       });
     }
 
     const extra = Math.max(0, Number(f.extra) || (after - (Number(f.maxValue) || 0)));
+    if (f.code === 'wallet_dust_total_rewind') {
+      const delta = Math.max(0, before - after);
+      return createFraudAlert({
+        code: 'wallet_dust_total_rewind',
+        severity: 'high',
+        title: '💰 Счётчик добытой пыли уменьшился',
+        reason: `dustTotal в сейве меньше серверного: ${formatAmount(after)} ✦ против ` +
+          `${formatAmount(before)} ✦ — минус ${formatAmount(delta)} ✦ ` +
+          `(${windowMs > 0 ? 'окно ' + formatWindow(windowMs) : 'окно неизвестно'}). ` +
+          'Баланс принят без отката. Легально счётчик только растёт.',
+        method: 'POST /api/save: клиент прислал dustTotal меньше серверного. ' +
+          'Возможные способы: правка localStorage/облачного сейва, откат к старому сейву, рассинхрон устройств.',
+        fields: [{ field: field, label: label, wallet: before, client: after, delta: delta }],
+        evidence: Object.assign({}, context, {
+          field: field, label: label, unit: '✦', before: before, after: after,
+          delta: delta, windowMs: windowMs, expectedPerHour: expectedPerHour, actualGain: 0, ratio: null,
+        }),
+        at: Date.now(),
+      });
+    }
+
+    const allowance = Math.max(0, Number(f.allowance) || 0);
+    const gainInput = {
+      field: field,
+      label: label,
+      expectedPerHour: expectedPerHour,
+      actualGain: extra,
+      windowMs: windowMs,
+      allowedForWindow: expectedPerHour * (windowMs / 3600000) + allowance,
+      legitimate: LEGITIMATE_BY_FIELD[field] || 'обычный игровой доход',
+    };
+    const q = gainEvidence(gainInput);
     return createFraudAlert({
-      code: f.code === 'wallet_dust_total_rewind' ? 'wallet_dust_total_rewind' : 'wallet_unearned_gain',
+      code: 'wallet_unearned_gain',
       severity: 'high',
-      title: f.code === 'wallet_dust_total_rewind'
-        ? '💰 Счётчик добытой пыли уменьшился'
-        : '💰 Необоснованный прирост ресурса',
-      reason: f.code === 'wallet_dust_total_rewind'
-        ? `dustTotal в сейве меньше серверного: ${Math.round(after)} против ${Math.round(before)}. Баланс принят без отката.`
-        : `Клиент прислал ${label} = ${Math.round(after)}, сервер допускал не больше ${Math.round(Number(f.maxValue) || 0)} ` +
-          `(кошелёк ${Math.round(before)} + допуск ${Math.round(Number(f.allowance) || 0)}). ` +
-          `Сверх допуска: ${Math.round(extra)}. Баланс принят без отката.`,
+      title: '💰 Необоснованный прирост ресурса',
+      reason: describeGain(gainInput) +
+        ` Сверх допуска: ${formatAmount(extra)} ${unit}. ` +
+        `Баланс в сейве ${formatAmount(after)} ${unit}, допустимый максимум ${formatAmount(Number(f.maxValue) || 0)} ${unit}.`,
       method: 'POST /api/save: клиент сохранил баланс после покупки, награды или пассивного дохода. ' +
+        'Легально: ' + (LEGITIMATE_BY_FIELD[field] || 'обычный игровой доход') + '. ' +
         'Возможные способы: подмена localStorage/облачного сейва, повторное начисление награды, рассинхрон устройств.',
       fields: [{
         field: field, label: label, wallet: before, client: after,
-        maxValue: Number(f.maxValue) || 0, allowance: Number(f.allowance) || 0, extra: extra,
+        maxValue: Number(f.maxValue) || 0, allowance: allowance, extra: extra,
       }],
-      evidence: context,
+      evidence: Object.assign({}, context, {
+        field: q.field, label: q.label, unit: q.unit,
+        expectedPerHour: q.expectedPerHour, actualGain: q.actualGain, windowMs: q.windowMs,
+        allowedForWindow: q.allowedForWindow, delta: q.delta, ratio: q.ratio,
+        walletBefore: before, balance: after, maxValue: Number(f.maxValue) || 0, allowance: allowance,
+      }),
       at: Date.now(),
     });
   });
 }
+
+// Из структурированных находок save-validation делает читаемые алерты:
+// «за 45 с мог получить максимум X, а получил Y — в N× больше».
+function anomalyAlertsFromDetails(details, ctx) {
+  const context = ctx || {};
+  return (Array.isArray(details) ? details : []).map(function(d) {
+    if (d.code === 'last_tick_rewind') {
+      const delta = Math.max(0, Number(d.delta) || 0);
+      const windowMs = Math.max(0, Number(d.windowMs) || 0);
+      return createFraudAlert({
+        code: 'last_tick_rewind',
+        severity: 'medium',
+        title: '⏪ Откат игрового времени',
+        reason: `lastTick ушёл назад на ${formatWindow(delta)} за окно ${formatWindow(windowMs)}: ` +
+          `было ${new Date(Number(d.before) || 0).toISOString()}, стало ${new Date(Number(d.after) || 0).toISOString()}. ` +
+          'Легально игровое время только растёт.',
+        method: 'Проверьте часы устройства и локальный/облачный сейв: откат времени даёт лишний офлайн-доход. ' +
+          'Возможные способы: подмена системных часов, старая копия localStorage, правка lastTick.',
+        fields: [{ field: 'lastTick', label: 'игровое время', before: d.before, after: d.after }],
+        evidence: Object.assign({}, context, {
+          field: 'lastTick', before: d.before, after: d.after, delta: delta, windowMs: windowMs,
+          expectedPerHour: null, actualGain: null,
+          ratio: windowMs > 0 ? Math.round((delta / windowMs) * 100) / 100 : null,
+        }),
+        at: Date.now(),
+      });
+    }
+
+    const expectedPerHour = expectedPerHourFor(d.field, context.rates);
+    const gainInput = {
+      field: d.field,
+      label: WALLET_FIELD_LABELS[d.field] || d.field,
+      expectedPerHour: expectedPerHour,
+      actualGain: Math.max(0, Number(d.delta) || 0),
+      windowMs: Number(d.windowMs) || 0,
+      legitimate: LEGITIMATE_BY_FIELD[d.field] || 'обычный игровой доход',
+    };
+    const q = gainEvidence(gainInput);
+    return createFraudAlert({
+      code: 'jump:' + d.field,
+      severity: 'high',
+      title: '📈 Скачок «' + q.label + '» быстрее дохода',
+      reason: describeGain(gainInput),
+      method: 'POST /api/save: между двумя сохранениями ресурс вырос больше, чем доход × время. ' +
+        'Легально: ' + (LEGITIMATE_BY_FIELD[d.field] || 'обычный игровой доход') + '. ' +
+        'Возможные способы: накрутка наград, подмена localStorage/облачного сейва, повторное начисление.',
+      fields: [{ field: d.field, label: q.label, before: d.before, after: d.after, delta: d.delta }],
+      evidence: Object.assign({}, context, {
+        field: q.field, label: q.label, unit: q.unit,
+        expectedPerHour: q.expectedPerHour, actualGain: q.actualGain, windowMs: q.windowMs,
+        allowedForWindow: q.allowedForWindow, delta: q.delta, ratio: q.ratio,
+        before: d.before, after: d.after,
+      }),
+      at: Date.now(),
+    });
+  });
+}
+
 
 // ─── Express ────────────────────────────────────────────────────
 const app = express();
@@ -1195,10 +1329,20 @@ app.post('/api/save', async (req, res) => {
     // Не блокируем (можно и ошибиться), но фиксируем для админки.
     if (existing && existing.data && !adminTrust) {
       try {
-        const anomalies = detectSaveAnomalies(existing.data, safeSave, existing.saved_at);
-        if (anomalies.length) {
-          console.warn(`[save] подозрительный прогресс user=${user.id}: ${anomalies.join(',')}`);
-          await recordFraudAlerts(user.id, alertsFromRecord({ flags: anomalies, at: Date.now() }));
+        // ★ Структурированные находки: в алерте будут числа «ожидаемо
+        //   в час vs фактически», а не просто флаг jump:dust.
+        const details = detectSaveAnomalyDetails(existing.data, safeSave, existing.saved_at);
+        if (details.length) {
+          const prevRates = withCoreState(existing.data, function() {
+            return gameCore.rates();
+          }) || null;
+          console.warn(`[save] подозрительный прогресс user=${user.id}: ` +
+            details.map(function(d) { return d.flag; }).join(','));
+          await recordFraudAlerts(user.id, anomalyAlertsFromDetails(details, {
+            rates: prevRates,
+            windowMs: Math.max(0, Date.now() - (Number(existing.saved_at) || 0)),
+            prevSavedAt: Number(existing.saved_at) || 0,
+          }));
         }
       } catch (e) {
         console.warn('[save] проверка аномалий не удалась:', e.message);
@@ -1209,16 +1353,38 @@ app.post('/api/save', async (req, res) => {
     // игровой щит. Всё, что дальше, — нарисовано вручную (флаг для админки).
     try {
       const shieldRight = Number(await redisGet(`entitlement:shield:${user.id}`)) || 0;
-      if (isShieldSuspicious(safeSave, Date.now(), shieldRight)) {
+      // ★ Верхняя граница с запасом на расхождение часов — та же, что в
+      //   isShieldSuspicious: серверное право или 9-часовой игровой щит + 1 ч.
+      const shieldNow = Date.now();
+      const allowedUntil = Math.max(shieldRight, shieldNow + MISSION_SHIELD_MAX_MS) + 60 * 60 * 1000;
+      const claimedUntil = Number(safeSave.shieldUntil) || 0;
+      if (isShieldSuspicious(safeSave, shieldNow, shieldRight)) {
         console.warn(`[save] подозрительный shieldUntil user=${user.id}`);
+        const excessMs = Math.max(0, claimedUntil - allowedUntil);
+        const allowedSpanMs = Math.max(1, allowedUntil - shieldNow);
+        const claimedSpanMs = Math.max(0, claimedUntil - shieldNow);
+        const ratio = Math.round((claimedSpanMs / allowedSpanMs) * 100) / 100;
         await recordFraudAlerts(user.id, [createFraudAlert({
           code: 'shield_forged',
           severity: 'high',
-          title: '🛡 Подозрительный щит',
-          reason: `shieldUntil = ${new Date(Number(safeSave.shieldUntil) || 0).toISOString()}, ` +
-            `а серверное право/игровой лимит допускают не дальше ${new Date(shieldRight || Date.now()).toISOString()}.`,
-          method: 'Поле shieldUntil в сейве больше серверного права. Возможные способы: правка localStorage, подмена облачного сейва, повторная выдача щита.',
-          evidence: { shieldUntil: Number(safeSave.shieldUntil) || 0, serverRight: shieldRight, now: Date.now() },
+          title: '🛡 Щит дольше допустимого срока',
+          reason: `shieldUntil = ${new Date(claimedUntil).toISOString()} — на ` +
+            `${formatWindow(excessMs)} дольше максимума (${new Date(allowedUntil).toISOString()}). ` +
+            `Заявленный срок — ${formatWindow(claimedSpanMs)} против допустимых ${formatWindow(allowedSpanMs)} ` +
+            `(в ${ratio}× длиннее).`,
+          method: 'Поле shieldUntil в сейве больше серверного права и игрового лимита. ' +
+            'Легально: покупка щита за звёзды/металлы или игровой ежедневный/миссионный щит (до 9 ч). ' +
+            'Возможные способы: правка localStorage, подмена облачного сейва, повторная выдача.',
+          fields: [{ field: 'shieldUntil', label: 'щит', client: claimedUntil, maxValue: allowedUntil }],
+          evidence: {
+            field: 'shieldUntil', label: 'щит', unit: '',
+            claimedUntil: claimedUntil, allowedUntil: allowedUntil,
+            delta: excessMs, windowMs: excessMs, ratio: ratio,
+            serverRight: shieldRight, now: shieldNow,
+            expectedPerHour: null, actualGain: null,
+            note: 'Срок действия щита не может превышать серверное право или игровой лимит.',
+          },
+          at: shieldNow,
         })]);
       }
       // ★ Детектор без обрезки оставлял читеру «вечный» щит. Обрезаем
@@ -1245,13 +1411,30 @@ app.post('/api/save', async (req, res) => {
         const after = Number(safeSave.boosters && safeSave.boosters.incomeUntil) || 0;
         if (after < before) {
           console.warn(`[save] user=${user.id} обрезан бустер: ${before} → ${after}`);
+          const allowedUntil = Math.max(0, boosterRight);
+          const excessMs = Math.max(0, before - allowedUntil);
+          const beforeSpan = Math.max(0, before - Date.now());
+          const allowedSpan = Math.max(0, allowedUntil - Date.now());
+          const ratio = allowedSpan > 0 ? Math.round((beforeSpan / allowedSpan) * 100) / 100 : null;
           await recordFraudAlerts(user.id, [createFraudAlert({
             code: 'booster_forged',
             severity: 'high',
-            title: '⚡ Подозрительный бустер',
-            reason: `boosters.incomeUntil = ${new Date(before).toISOString()}, а серверное право — ${new Date(boosterRight || 0).toISOString()}.`,
-            method: 'Бустер в сейве дольше серверного права. Возможные способы: правка boosters.incomeUntil, повторная покупка/выдача.',
-            evidence: { before: before, after: after, serverRight: boosterRight, now: Date.now() },
+            title: '⚡ Бустер дольше оплаченного права',
+            reason: `boosters.incomeUntil = ${new Date(before).toISOString()} — на ` +
+              `${formatWindow(excessMs)} дольше серверного права (${new Date(allowedUntil).toISOString()}). ` +
+              `Осталось по сейву ${formatWindow(beforeSpan)}, а оплачено максимум ` +
+              `${allowedSpan > 0 ? formatWindow(allowedSpan) : '0 с'}` +
+              `${ratio != null ? ' (в ' + ratio + '× дольше)' : ''}.`,
+            method: 'Бустер в сейве дольше серверного права. Легально: одна покупка бустера за металлы ' +
+              '(сервер ставит метку сам). Возможные способы: правка boosters.incomeUntil, повторная покупка/выдача.',
+            fields: [{ field: 'boosters.incomeUntil', label: 'бустер', client: before, maxValue: allowedUntil }],
+            evidence: {
+              field: 'boosters.incomeUntil', label: 'бустер', unit: '',
+              before: before, after: after, allowedUntil: allowedUntil,
+              delta: excessMs, windowMs: excessMs, ratio: ratio, serverRight: boosterRight,
+              expectedPerHour: null, actualGain: null,
+              note: 'Срок бустера не может превышать серверное право.',
+            },
           })]);
         }
       } catch (e) {
@@ -1339,26 +1522,34 @@ app.post('/api/save', async (req, res) => {
         const alerts = [];
 
         if (hardUncovered > 0) {
+          const capBudget = Math.round(Number(wallet.capBudget) || 0);
+          const covered = Math.round(spentValue) + capBudget + Math.round(capTolerance);
+          const capRatio = covered > 0 ? Math.round((capAudit.delta / covered) * 100) / 100 : null;
           console.warn(`[save] user=${user.id} необоснованный прирост возможностей: ` +
             `${Math.round(hardUncovered)} (delta=${Math.round(capAudit.delta)})`);
           alerts.push(createFraudAlert({
             code: 'phantom_capability',
             severity: hardUncovered > capAudit.delta * 0.5 ? 'high' : 'medium',
-            title: '🏗 Неоплаченный прирост возможностей',
-            reason: `Стоимость планет/систем выросла на ${Math.round(capAudit.delta)}, ` +
-              `подтверждено тратами ${Math.round(spentValue)}, бюджет ${Math.round(Number(wallet.capBudget) || 0)}, ` +
-              `допуск ${Math.round(capTolerance)}. Не покрыто: ${Math.round(hardUncovered)}.`,
+            title: '🏗 Планеты/системы дороже, чем оплачено',
+            reason: `Стоимость планет/систем выросла на ${formatAmount(capAudit.delta)} ⚙, ` +
+              `а оплачено тратами ${formatAmount(spentValue)} ⚙ + бюджет ${formatAmount(capBudget)} ⚙ ` +
+              `+ допуск ${formatAmount(capTolerance)} ⚙. ` +
+              `Не покрыто ${formatAmount(hardUncovered)} ⚙` +
+              `${capRatio != null ? ' — это в ' + capRatio + '× больше стоимости, которую можно было оплатить' : ''}.`,
             method: 'Сейв содержит больше систем/планет, чем оплачено. ' +
+              'Легально: основание систем за пыль/энергию/цив и покупки в магазине. ' +
               'Возможные способы: правка localStorage/облачного сейва, бесплатное основание системы, дубликат планет/систем.',
             fields: [],
             evidence: {
+              field: 'capability', label: 'стоимость планет/систем', unit: '⚙',
+              expectedPerHour: null, actualGain: null, windowMs: null, ratio: capRatio,
               progressBefore: saveProgressSnapshot(capPrevSave),
               progressAfter: saveProgressSnapshot(safeSave),
               capability: {
                 before: Math.round(capPrev), after: Math.round(capNext), delta: Math.round(capAudit.delta),
               },
               spentValue: Math.round(spentValue),
-              budget: Math.round(Number(wallet.capBudget) || 0),
+              budget: capBudget,
               tolerance: Math.round(capTolerance),
               uncovered: Math.round(hardUncovered),
               caps: nextInfo ? nextInfo.caps : null,
@@ -1374,6 +1565,8 @@ app.post('/api/save', async (req, res) => {
 
         gameCore.setState(safeSave);
         const caps = gameCore.caps();
+        // ★ Доход в час нужен для числового оповещения «мог получить X/ч».
+        const auditRates = gameCore.rates();
         const allowance = rewardAllowance(caps, WALLET_ALLOWANCE_SHARE);
 
         // ★ Копилка разовых наград входит в допуск аудита: если отчёт
@@ -1402,6 +1595,8 @@ app.post('/api/save', async (req, res) => {
             },
             earned: earned,
             caps: caps,
+            rates: auditRates,
+            windowMs: Math.max(0, now - (Number(existing && existing.saved_at) || now - 60000)),
           }));
         }
 
@@ -1791,6 +1986,66 @@ app.post('/api/reward', async (req, res) => {
       wallet.dustTotal += credit.dust;
       spendRewardBank(wallet, credit, maxExtra);
     }
+
+    // ★ Отчёт о «прочем» доходе с числами: если клиент запросил заметно
+    //   больше бюджета (пассивка за окно + копилка), пишем алерт с
+    //   «мог получить X, запросил Y — в N× больше». Награду не откатываем.
+    try {
+      const reported = (report && typeof report === 'object') ? report : {};
+      const rewardLabels = {
+        dust: { label: 'пыль', unit: '✦' },
+        energy: { label: 'энергия', unit: '⚡' },
+        civ: { label: 'цивилизация', unit: 'ур.' },
+      };
+      const over = [];
+      for (const field of ['dust', 'energy', 'civ']) {
+        const asked = Math.max(0, Number(reported[field]) || 0);
+        const got = Math.max(0, Number(credit[field]) || 0);
+        const limit = Math.max(0, Number(budget[field]) || 0);
+        if (asked > got && (asked - got) > Math.max(1000, limit * 0.25)) {
+          over.push({ field: field, asked: asked, got: got, limit: limit });
+        }
+      }
+      if (over.length) {
+        const windowMs = Math.max(1, (Number(seconds) || 0) * 1000);
+        await recordFraudAlerts(user.id, over.map(function(o) {
+          const meta = rewardLabels[o.field] || { label: o.field, unit: '' };
+          const expectedPerHour = Math.max(0, Number(info.rates && info.rates[o.field]) || 0) * 3600;
+          const gainInput = {
+            field: o.field, label: meta.label, unit: meta.unit,
+            expectedPerHour: expectedPerHour,
+            actualGain: o.asked,
+            windowMs: windowMs,
+            allowedForWindow: o.limit,
+            legitimate: 'пассивный доход за окно + копилка разовых наград (боссы, миссии, события)',
+          };
+          return createFraudAlert({
+            code: 'reward_overpay',
+            severity: 'medium',
+            title: '🎁 Награда больше бюджета',
+            reason: describeGain(gainInput) +
+              ` Сервер зачёл ${formatAmount(o.got)} ${meta.unit}.`,
+            method: 'POST /api/reward: клиент присылает отчёт о разовых наградах. ' +
+              'Легально: ' + gainInput.legitimate + '. ' +
+              'Возможные способы: повторная отправка отчёта, подмена суммы в клиенте или сейве.',
+            fields: [{ field: o.field, label: meta.label, client: o.asked, maxValue: o.limit }],
+            evidence: (function() {
+              const q = gainEvidence(gainInput);
+              return {
+                field: q.field, label: q.label, unit: q.unit,
+                expectedPerHour: q.expectedPerHour, actualGain: q.actualGain, windowMs: q.windowMs,
+                allowedForWindow: q.allowedForWindow, delta: q.delta, ratio: q.ratio,
+                credited: o.got, serverSeconds: Number(seconds) || 0,
+              };
+            })(),
+            at: now,
+          });
+        }));
+      }
+    } catch (e) {
+      console.warn('[reward] оповещение о перерасходе не записано:', e.message);
+    }
+
     await writeWallet(user.id, wallet);
 
     res.json({

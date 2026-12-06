@@ -281,7 +281,8 @@ assert('Пулы планет Прайма корректны (есть Лава
 
 // Тест 4: Флот (Верфь)
 assert('Конфиг флота FLEET_CFG существует', context.FLEET_CFG !== undefined);
-assert('Корабли в FLEET_CFG есть', context.FLEET_CFG.ships.interceptor !== undefined);
+assert('Корабли в FLEET_CFG есть', context.FLEET_CFG.ships.dreadnought !== undefined);
+assert('Верфь: остался только дредноут', Object.keys(context.FLEET_CFG.ships).length === 1 && context.FLEET_CFG.ships.interceptor === undefined);
 
 // Тест 5: Вторжения
 context.S.invasions = [];

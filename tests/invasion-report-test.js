@@ -127,7 +127,7 @@ function prepareGame(g, opts) {
   S.invasions = [];
   S.lastInvasionCheck = Date.now();
   S.stats = { comets: 0, expeditions: 0, invasionsDefeated: 0, clicks: 0, planets: 0, dailyClaims: 0, fleetLost: 0 };
-  S.fleet = { interceptor: 0, cruiser: 0, dreadnought: 0 };
+  S.fleet = { dreadnought: 0 };
   S.fleetActive = false;
   S.shieldUntil = 0;
   S.settings = { brightness: 1, sound: true, pushEnabled: true };
@@ -199,7 +199,7 @@ function testLiveInvasionEndInJournal() {
 function testFleetLossInJournal() {
   const g = createGame();
   const S = prepareGame(g);
-  S.fleet = { interceptor: 10, cruiser: 0, dreadnought: 0 };
+  S.fleet = { dreadnought: 4 };
   const inv = {
     id: 'fleet-loss-test',
     tierKey: 'raid',
@@ -216,10 +216,12 @@ function testFleetLossInJournal() {
   g.__events.length = 0;
   S.stats.fleetLost = 0;
 
-  const lost = g.applyEnemyFireToFleet(inv, 10);
+  // ★ Дредноут имеет 200 HP: чтобы потерять корабль, нужно ~17 с обстрела
+  //   (кап 12 урона/с), поэтому берём длинный отрезок боя.
+  const lost = g.applyEnemyFireToFleet(inv, 90);
 
   assert('Флот: вражеский огонь уничтожил корабли', lost > 0, 'lost=' + lost);
-  assert('Флот: потери списаны из S.fleet', S.fleet.interceptor === 10 - lost, 'left=' + S.fleet.interceptor);
+  assert('Флот: потери списаны из S.fleet', S.fleet.dreadnought === 4 - lost, 'left=' + S.fleet.dreadnought);
   assert('Флот: потери накоплены в самом вторжении', inv.fleetLost === lost);
   const ev = g.__events.find((e) => e.type === 'fleet_loss');
   assert('Флот: потеря попала в журнал', !!ev);

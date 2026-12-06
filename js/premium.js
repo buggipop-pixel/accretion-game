@@ -929,7 +929,7 @@ function buyShip(key, amount) {
   S.metalAmount -= costMetals;
   S.energy -= costEnergy;
   S.civLevel -= costCiv;
-  if (!S.fleet) S.fleet = { interceptor: 0, cruiser: 0, dreadnought: 0 };
+  if (!S.fleet) S.fleet = { dreadnought: 0 };
   S.fleet[key] = shipCount(key) + count;
   // ★ Купленный флот сразу на службе.
   S.fleetActive = true;

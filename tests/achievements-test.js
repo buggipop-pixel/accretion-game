@@ -144,6 +144,46 @@ function fresh(g) {
   assert('Сборка: третий раз запрещён', g.craftPrimeFromParts() === false);
 })();
 
+// 5. Старые сейвы: достижения открыты, а куски не начислялись (пул появился позже).
+(function () {
+  const g = createGame();
+  const S = fresh(g);
+  S.planets = [{ type: 'superEarth', baseOrbitR: 100, orbitR: 100, mass: 1, diameter: 1, forming: false, seed: 1, civLevel: 0 }];
+  S.unlockedAch = {
+    ach_systems_10: true, ach_systems_50: true, ach_systems_150: true,
+    ach_prestige_1: true, ach_prestige_3: true, ach_dust_1e12: true,
+  };
+  S.primeParts = 0;
+  S.primeCrafts = 0;
+  const added = g.syncPrimePartsFromAchievements();
+  assert('Миграция: куски за уже открытые достижения восстановлены', added === true && S.primeParts === 6, 'parts=' + S.primeParts);
+
+  S.primeParts = 0;
+  S.primeCrafts = 1;
+  g.syncPrimePartsFromAchievements();
+  assert('Миграция: собранная система учтена (6 − 5 = 1)', S.primeParts === 1, 'parts=' + S.primeParts);
+})();
+
+// 6. Ежедневки платят в минутах дохода, а не фиксированные 50 ⚙.
+(function () {
+  const g = createGame();
+  const S = fresh(g);
+  S.planets = [
+    { type: 'superEarth', baseOrbitR: 100, orbitR: 100, mass: 1, diameter: 1, forming: false, seed: 1, civLevel: 0 },
+    { type: 'superEarth', baseOrbitR: 140, orbitR: 140, mass: 1, diameter: 1, forming: false, seed: 2, civLevel: 0 },
+  ];
+  S.metalAmount = 0; S.dust = 0; S.energy = 0; S.dustTotal = 0;
+  S.dailyProgress = { d_dust: 100000, d_click: 50, d_planet: 3 };
+  S.dailyClaimed = {};
+  S.dailyBonusClaimed = false;
+  g.claimDaily('d_dust');
+  assert('Ежедневные: награда в металле не меньше старого минимума', S.metalAmount >= 500, 'metals=' + S.metalAmount);
+  assert('Ежедневные: выпадает и пыль', S.dust >= 2000, 'dust=' + S.dust);
+  g.claimDaily('d_click');
+  g.claimDaily('d_planet');
+  assert('Ежедневные: бонус за все 3 задания выдан', S.dailyBonusClaimed === true);
+})();
+
 console.log('----------------------------------------');
 console.log((failed === 0 ? '✅' : '❌') + ' ПРОЙДЕНО: ' + passed + ' · ПРОВАЛЕНО: ' + failed);
 process.exit(failed === 0 ? 0 : 1);
