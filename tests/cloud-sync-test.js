@@ -432,6 +432,25 @@ function settle() {
   assert('Dirty: флаг снят после успешного save',
     Dirty.localStorage.getItem('accretion_cloud_dirty') === null);
 
+  // 6ж2. ★ Устаревший ПК с dirty-флагом не должен затирать свежее облако
+  //       (инцидент: 1800 систем на ПК поверх 7500 с телефона).
+  const staleServer = makeServer();
+  staleServer.data = { stage: 'galaxy', lastTick: 9, dust: 100, totalSystemsCreated: 7547, systems: 7547 };
+  staleServer.saved_at = 1700000000000;
+  staleServer.version = 3;
+  const Stale = makeDevice(staleServer, {
+    knownVersion: 2,
+    initialSave: { stage: 'galaxy', lastTick: 1, dust: 50, totalSystemsCreated: 1800, systems: 1800 },
+  });
+  Stale.localStorage.setItem('accretion_cloud_dirty', '1');
+  const staleSync = await Stale.context.window.syncCloudOnStart();
+  assert('Устаревший dirty-сейв не отправлен поверх свежего облака',
+    staleServer.writes === 0);
+  assert('Свежее облако применено на устаревшем устройстве',
+    staleSync === true && Stale.S.totalSystemsCreated === 7547);
+  assert('Dirty снят после применения свежего облака',
+    Stale.localStorage.getItem('accretion_cloud_dirty') === null);
+
   // 6з. ★ Dirty + облако реально новее — сервер побеждает, прогресс не теряется молча
   const conflictServer = makeServer();
   conflictServer.data = { stage: 'system', lastTick: 9, dust: 100 };

@@ -1721,12 +1721,33 @@ window.dailyRewardStatus = dailyRewardStatus;
 function getDailyRewardData(day) {
   // ★ Номинал награды — в config.js (dailyRewardFor): одну и ту же формулу
   //   использует сервер, поэтому телефон и ПК не расходятся в числах.
-  if (typeof window.dailyRewardFor === 'function') {
-    return window.dailyRewardFor(day, {
-      dust: (typeof dustPerSec === 'function') ? dustPerSec() : 0,
-      energy: (typeof energyPerSec === 'function') ? energyPerSec() : 0,
-      civ: (typeof civPerSec === 'function') ? civPerSec() : 0,
-    }, S.systems);
+  // ★ Сначала gameDailyRewardFor: это защищённый алиас config.js. Раньше
+  //   ui.js звал window.dailyRewardFor, который перетирал achievements.js —
+  //   и все 7 дней показывали "undefined".
+  const fn = (typeof window.gameDailyRewardFor === 'function')
+    ? window.gameDailyRewardFor
+    : ((typeof window.dailyRewardFor === 'function') ? window.dailyRewardFor : null);
+  if (fn) {
+    try {
+      const rw = fn(day, {
+        dust: (typeof dustPerSec === 'function') ? dustPerSec() : 0,
+        energy: (typeof energyPerSec === 'function') ? energyPerSec() : 0,
+        civ: (typeof civPerSec === 'function') ? civPerSec() : 0,
+      }, S.systems);
+      // Страховка от повторного затенения: чиним поля, а не рисуем undefined.
+      if (rw && typeof rw === 'object' && rw.type) {
+        return {
+          icon: (rw.icon != null && rw.icon !== '') ? rw.icon : '✦',
+          name: (rw.name != null && rw.name !== '') ? rw.name : 'Награда',
+          amount: (rw.amount != null && rw.amount !== '') ? rw.amount : 0,
+          type: rw.type,
+          level: rw.level, hours: rw.hours,
+          minRarity: rw.minRarity, minAmount: rw.minAmount,
+        };
+      }
+    } catch (e) {
+      console.warn('[Daily] не удалось посчитать награду дня', day, e);
+    }
   }
   return { icon: '✦', name: 'Пыль', amount: 50000, type: 'dust' };
 }

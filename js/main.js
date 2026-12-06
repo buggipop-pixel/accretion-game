@@ -3240,6 +3240,23 @@ function finishCloudStart(applied) {
   console.log('[Save] старт: sync=' + (applied === true ? 'ok' : 'нет') +
     ', облако_применено=' + cloudDataApplied + ', telegram=' + cloudLive);
   if (typeof window.logSaveState === 'function') window.logSaveState('boot');
+
+  // ★ Игра открыта в обычном браузере (не в Telegram) — облака здесь быть не
+  //   может: нет initData, сервер не знает, чей это прогресс. Честно говорим
+  //   игроку один раз на устройство, иначе он ждёт синка, которого нет.
+  if (!cloudLive && typeof hasTelegramLaunchContext === 'function' && !hasTelegramLaunchContext()) {
+    try {
+      if (!localStorage.getItem('accretion_outside_tg_notice_v1')) {
+        localStorage.setItem('accretion_outside_tg_notice_v1', '1');
+        setTimeout(function () {
+          if (typeof toast === 'function') {
+            toast('Прогресс только на этом устройстве',
+              'Игра открыта вне Telegram. Чтобы синхронизировать с телефоном, запускайте её кнопкой ▶️ Play у бота.');
+          }
+        }, 3000);
+      }
+    } catch (e) { /* localStorage недоступен */ }
+  }
   if (cloudApplied || cloudLive) {
     // ★ Сервер недоступен/не ответил: отложенный отчёт о вторжениях показать
     //   некому, иначе он молча терялся на всю сессию.

@@ -226,5 +226,28 @@ function status(ts) {
   assert('23 ч назад, но вчера: доступно по игровому дню', status().canClaim === true);
 }
 
+// ─── 11. Модалка ежедневок не ломается чужим dailyRewardFor ──────
+//  Регрессия: achievements.js объявлял глобальную dailyRewardFor(q), которая
+//  перетирала config.dailyRewardFor(day, rates, systems) — все 7 дней
+//  показывали «undefined». Загружаем achievements.js после ui.js и проверяем.
+{
+  const achCode = fs.readFileSync(path.join(__dirname, '../js/achievements.js'), 'utf8');
+  vm.runInContext(achCode, g, { filename: 'achievements.js' });
+
+  const data = g.getDailyRewardData(0);
+  assert('Ежедневки: после achievements.js награда — объект с полями',
+    data && data.type === 'dust' && data.amount > 0 && !!data.icon && !!data.name,
+    JSON.stringify(data));
+  assert('Ежедневки: в модалке нет undefined',
+    String(data.icon).indexOf('undefined') === -1 &&
+    String(data.name).indexOf('undefined') === -1 &&
+    String(data.amount).indexOf('undefined') === -1);
+
+  // Задания дня при этом считаются по своей формуле (минуты дохода).
+  const quest = g.dailyQuestRewardFor({ metalsMinutes: 10, dustMinutes: 5 });
+  assert('Ежедневки: награда заданий считается отдельно',
+    quest && quest.metals > 0 && quest.dust > 0);
+}
+
 console.log('\n' + (failed === 0 ? '✅' : '❌') + ' ИТОГО: ' + passed + ' пройдено, ' + failed + ' провалено');
 process.exit(failed === 0 ? 0 : 1);

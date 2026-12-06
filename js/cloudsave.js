@@ -1198,6 +1198,36 @@ async function cloudSync() {
   return cloudLoadGame(false);
 }
 
+// ★ Облако ЯВНО впереди локального «грязного» сейва?
+//   Тогда локальный сейв — это устаревшее устройство (например, ПК со старой
+//   галактикой), и отправлять его нельзя: он затрёт телефон. Читаем облако
+//   через peek (без живого тика и без записи) и сравниваем прогресс.
+//   ★ Сравниваем только в одну сторону (облако → локальный): «локальный не
+//   впереди» мало, потому что локальная пыль/действия могут быть больше при
+//   равном dustTotal, и такой прогресс терять нельзя.
+async function cloudClearlyAhead(initData) {
+  if (!initData) return false;
+  try {
+    const res = await cloudFetch('/api/load', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ initData: initData, peek: true })
+    });
+    if (!res || !res.ok) return false;
+    const json = await res.json().catch(function () { return null; });
+    const cloud = json && json.data;
+    if (!cloud || typeof cloud !== 'object') return false;
+    const local = readLocalSave();
+    if (!local) return false;
+    // Вспышка/галактики + totalSystemsCreated/системы/пыль: облако впереди —
+    // значит локальный сейв устарел и его нельзя отправлять поверх.
+    return localIsAhead(cloud, local);
+  } catch (e) {
+    console.warn('[Sync] сверка с облаком перед отправкой dirty не удалась:', (e && e.message) || e);
+    return false;
+  }
+}
+
 // ★ Применяет облачный сейв к уже запущенной игре БЕЗ location.reload():
 // в Telegram WebApp перезагрузка может блокироваться, и данные «теряются».
 function applyCloudSaveToRuntime(cloudData) {
@@ -1321,6 +1351,12 @@ async function syncCloudOnStart() {
     // (400/500/сеть), сначала отправляем локальный сейв, а не грузим старое облако.
     if (isCloudDirty()) {
       if (!readLocalSave()) {
+        clearCloudDirty();
+      } else if (await cloudClearlyAhead(initData)) {
+        // ★ Локальный dirty-сейв старее облака: не отправляем его,
+        //   иначе устаревшее устройство откатит прогресс телефона.
+        //   Снимаем dirty и идём штатным путём загрузки — ниже облако применится.
+        console.log('[Sync] В облаке прогресс больше локального — применяем облако, dirty снимаем.');
         clearCloudDirty();
       } else {
         // ★ Есть несохранённый локальный прогресс — сначала отправляем ЕГО.

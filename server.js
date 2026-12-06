@@ -121,6 +121,22 @@ bot.setChatMenuButton({
 }).then(() => console.log('[OK] Кнопка Play зарегистрирована'))
   .catch((err) => console.error('[ERROR] Ошибка регистрации кнопки Play:', err.message));
 
+// ★ Кнопка, привязанная к конкретному чату. Глобальная настройка у части
+//   мобильных клиентов залипает в кеше: на телефоне кнопка «Открыть»
+//   перестаёт открывать мини-приложение, хотя на ПК та же кнопка работает.
+//   На /start переустанавливаем её именно для этого чата.
+async function refreshChatMenuButton(chatId) {
+  try {
+    await bot.setChatMenuButton({
+      chat_id: chatId,
+      menu_button: JSON.stringify({ type: 'web_app', text: '▶️ Play', web_app: { url: GAME_URL } }),
+    });
+    console.log('[OK] Кнопка Play обновлена для chat=' + chatId);
+  } catch (err) {
+    console.warn('[bot] не удалось обновить кнопку Play для chat=' + chatId + ':', err.message);
+  }
+}
+
 // ─── Автоматическая регистрация вебхука ─────────────────────────
 // ★ Без setWebhook Telegram НЕ присылает /start на сервер: подписка
 //   tg_chat:<id> не создаётся, и все пуши молча отбрасываются как
@@ -2215,6 +2231,9 @@ app.post('/webhook', async (req, res) => {
         if (command === '/start') {
           // Подписка включается сразу: следующее уведомление уйдёт уже сюда.
           await redisSet(`tg_chat:${userId}`, String(userId));
+          // ★ Свежая кнопка Play для этого чата: лечит залипшую на телефоне
+          //   старую кнопку «Открыть» без ручной перенастройки у BotFather.
+          await refreshChatMenuButton(userId);
           await bot.sendMessage(
             userId,
             'Привет! Я буду присылать тебе важные уведомления из игры «Аккреция». Чтобы отключить их, напиши /stop.',

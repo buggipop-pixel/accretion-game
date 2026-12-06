@@ -1052,6 +1052,9 @@ function dailyRewardFor(day, rates, systems) {
   return rewards[d];
 }
 window.dailyRewardFor = dailyRewardFor;
+// ★ Отдельное «защищённое» имя: ui.js читает именно его, чтобы никакой другой
+//   скрипт не мог перетереть награду ежедневок своим одноимённым помощником.
+window.gameDailyRewardFor = dailyRewardFor;
 
 window.GALAXY_LOD_CFG = GALAXY_LOD_CFG;
 window.galaxyLodForTotal = galaxyLodForTotal;

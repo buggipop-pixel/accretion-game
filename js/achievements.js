@@ -94,7 +94,10 @@ function dailyIncomeRates() {
 }
 
 // Награда растёт вместе с империей: никогда не обесценивается.
-function dailyRewardFor(q) {
+// ★ Имя НЕ dailyRewardFor: в config.js уже есть глобальная dailyRewardFor(day,
+//   rates, systems) для модалки «Ежедневные награды». Два одинаковых имени в
+//   classic-скриптах перетирали друг друга, и модалка показывала undefined.
+function dailyQuestRewardFor(q) {
   const rate = dailyIncomeRates();
   return {
     metals: Math.max(500, Math.floor(rate.metals * 60 * (Number(q.metalsMinutes) || 0))),
@@ -148,7 +151,7 @@ function claimDaily(id) {
   if (progress >= q.target) {
     S.dailyClaimed[id] = true;
     // ★ Награда в минутах дохода — полезна на любом этапе игры.
-    const rew = grantDailyReward(dailyRewardFor(q));
+    const rew = grantDailyReward(dailyQuestRewardFor(q));
     const f = (typeof fmt === 'function') ? fmt : function (n) { return String(Math.floor(n)); };
     toast('🎁 Награда получена', '+' + f(rew.metals) + ' ⚙ · +' + f(rew.dust) + ' ✦ · +' + f(rew.energy) + ' ⚡');
     // Бонус за все три задания дня.
@@ -219,7 +222,7 @@ function renderAchievements() {
     const isClaimed = S.dailyClaimed && S.dailyClaimed[q.id];
     const isReady = prog >= q.target;
     // ★ Показываем реальную награду в минутах дохода — она растёт с империей.
-    const qRew = (typeof dailyRewardFor === 'function') ? dailyRewardFor(q) : { metals: 0, dust: 0 };
+    const qRew = (typeof dailyQuestRewardFor === 'function') ? dailyQuestRewardFor(q) : { metals: 0, dust: 0 };
     const rwLabel = '⚙' + (q.metalsMinutes || 0) + 'м ✦' + (q.dustMinutes || 0) + 'м';
     const rwFull = (typeof fmt === 'function')
       ? fmt(qRew.metals) + ' ⚙ · ' + fmt(qRew.dust) + ' ✦'
