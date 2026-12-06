@@ -37,8 +37,52 @@ function renderGameVersion() {
   if (!el) return;
   const version = (typeof GAME_VERSION === 'string') ? GAME_VERSION : '—';
   const build = (typeof GAME_BUILD === 'string') ? GAME_BUILD : '';
-  el.textContent = 'v' + version + (build ? ' · ' + build : '');
+  const code = (typeof GAME_CODENAME === 'string') ? GAME_CODENAME : '';
+  el.textContent = 'v' + version + (build ? ' · ' + build : '') + (code ? ' · «' + code + '»' : '');
+  el.title = 'Версия ' + version + (build ? ' от ' + build : '');
 }
+window.renderGameVersion = renderGameVersion;
+
+// ★ Один раз на новую версию показываем «Что нового» — фиксируем релиз.
+//   Первую установку не шумим: запоминаем версию молча.
+function maybeShowVersionNews() {
+  if (typeof GAME_VERSION !== 'string' || !GAME_VERSION) return false;
+  let seen = '';
+  try { seen = String(localStorage.getItem('accretion_seen_version') || ''); } catch (e) { seen = ''; }
+  if (seen === GAME_VERSION) return false;
+  // ★ Не спойлерим вступительный лор: отложим новость до следующего запуска.
+  if (document.querySelector && document.querySelector('.lore-overlay')) return false;
+  try { localStorage.setItem('accretion_seen_version', GAME_VERSION); } catch (e) { /* приватный режим */ }
+  if (!seen) return false; // первая установка
+
+  const lines = (typeof GAME_CHANGELOG !== 'undefined' && GAME_CHANGELOG[GAME_VERSION]) || [];
+  if (!lines.length) return false;
+  const title = 'v' + GAME_VERSION + (typeof GAME_CODENAME === 'string' ? ' · «' + GAME_CODENAME + '»' : '');
+
+  const modal = document.getElementById('modal');
+  const card = document.getElementById('modalCard');
+  // Если уже открыто другое окно — не перебиваем его, просто напомним тостом.
+  if (!modal || !card || modal.classList.contains('show')) {
+    if (typeof toast === 'function') toast('Обновление ' + title, lines[0]);
+    return false;
+  }
+
+  const items = lines.map(function (line) {
+    return '<li style="margin:6px 0;line-height:1.45;">' + line + '</li>';
+  }).join('');
+  card.innerHTML =
+    '<div class="modal-title">🆕 Что нового</div>' +
+    '<div class="modal-sub">' + title + '</div>' +
+    '<ul style="margin:14px 0 4px;padding-left:20px;font-size:13px;text-align:left;">' + items + '</ul>' +
+    '<div class="pour-btn-group" style="margin-top:16px;">' +
+      '<button class="pour-btn" id="versionNewsClose" style="width:100%;">Отлично</button>' +
+    '</div>';
+  modal.classList.add('show');
+  const closeBtn = document.getElementById('versionNewsClose');
+  if (closeBtn) closeBtn.addEventListener('click', function () { modal.classList.remove('show'); });
+  return true;
+}
+window.maybeShowVersionNews = maybeShowVersionNews;
 window.renderGameVersion = renderGameVersion;
 
 // ═══════════════════════════════════════════════════════════════

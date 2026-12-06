@@ -3424,6 +3424,8 @@ if (offline && typeof checkFirstNightShield === 'function') {
 checkFirstNightShield(offline.seconds);
 }
 if (typeof updateUI === 'function') updateUI();
+// ★ Один раз на новую версию — окно «Что нового» (версия + список изменений).
+if (typeof maybeShowVersionNews === 'function') setTimeout(maybeShowVersionNews, 1800);
 if (typeof restoreRandomEvent === 'function') restoreRandomEvent();
 if (typeof updateSystemSwitcher === 'function') updateSystemSwitcher();
 function bootLoop() { window.__gameStarted = true; requestAnimationFrame(loop); }
