@@ -164,7 +164,7 @@ function fresh(g) {
   assert('Миграция: собранная система учтена (6 − 5 = 1)', S.primeParts === 1, 'parts=' + S.primeParts);
 })();
 
-// 6. Ежедневки платят в минутах дохода, а не фиксированные 50 ⚙.
+// 6. Ежедневки адаптивны и у каждого задания СВОЯ награда.
 (function () {
   const g = createGame();
   const S = fresh(g);
@@ -173,15 +173,35 @@ function fresh(g) {
     { type: 'superEarth', baseOrbitR: 140, orbitR: 140, mass: 1, diameter: 1, forming: false, seed: 2, civLevel: 0 },
   ];
   S.metalAmount = 0; S.dust = 0; S.energy = 0; S.dustTotal = 0;
-  S.dailyProgress = { d_dust: 100000, d_click: 50, d_planet: 3 };
+  S.boosters = { incomeUntil: 0 };
+  S.fleet = { dreadnought: 0 };
+  S.defenseShieldUntil = 0;
+  S.dailyProgress = {};
   S.dailyClaimed = {};
   S.dailyBonusClaimed = false;
-  g.claimDaily('d_dust');
-  assert('Ежедневные: награда в металле не меньше старого минимума', S.metalAmount >= 500, 'metals=' + S.metalAmount);
-  assert('Ежедневные: выпадает и пыль', S.dust >= 2000, 'dust=' + S.dust);
+  S.dailyQuests = null;
+  S.dailyQuestsDay = 0;
+
+  const quests = g.getDailyQuests();
+  assert('Ежедневные: 3 задания с положительными целями',
+    Array.isArray(quests) && quests.length === 3 && quests.every((q) => Number(q.target) > 0));
+  const rewardTypes = quests.map((q) => (q.reward && q.reward.type) || '');
+  assert('Ежедневные: у заданий разные награды',
+    new Set(rewardTypes).size === rewardTypes.length && rewardTypes.every(Boolean), rewardTypes.join(','));
+  assert('Ежедневные: цель по пыли считается от дохода, а не 100K',
+    quests.find((q) => q.id === 'd_dust').target !== 100000);
+
+  const before = Date.now();
+  for (const q of quests) S.dailyProgress[q.id] = q.target;
+  const okDust = g.claimDaily('d_dust');
+  assert('Ежедневные: бустер выдан', S.boosters.incomeUntil > before + 3500 * 1000, 'until=' + S.boosters.incomeUntil);
+  assert('Ежедневные: забрать получилось', okDust === true);
   g.claimDaily('d_click');
-  g.claimDaily('d_planet');
+  assert('Ежедневные: корабль выдан', S.fleet.dreadnought >= 1, 'fleet=' + S.fleet.dreadnought);
+  g.claimDaily('d_invasion');
+  assert('Ежедневные: щит выдан', S.defenseShieldUntil > before + 3 * 3600 * 1000);
   assert('Ежедневные: бонус за все 3 задания выдан', S.dailyBonusClaimed === true);
+  assert('Ежедневные: повторно забрать нельзя', g.claimDaily('d_click') === false);
 })();
 
 console.log('----------------------------------------');

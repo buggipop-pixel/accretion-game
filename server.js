@@ -3306,6 +3306,10 @@ function offlineWaveLossParts(wave) {
   if ((Number(wave.civ) || 0) > 0) parts.push('🧬 ' + (Math.round(Number(wave.civ) * 100) / 100));
   if ((Number(wave.metals) || 0) > 0) parts.push('⚙ ' + formatNumber(wave.metals));
   if ((Number(wave.disabled) || 0) > 0) parts.push('🪐 ' + Number(wave.disabled));
+  if ((Number(wave.destroyed) || 0) > 0) {
+    const share = Number(wave.destroyedShare) > 0 ? ' ' + (Number(wave.destroyedShare) >= 10 ? Math.round(Number(wave.destroyedShare)) : Number(wave.destroyedShare).toFixed(1)) + '%' : '';
+    parts.push('💀 ' + Number(wave.destroyed) + share + (Number(wave.destroyedSystems) > 0 ? ' (' + Number(wave.destroyedSystems) + ' сист.)' : ''));
+  }
   if ((Number(wave.fleetLost) || 0) > 0) parts.push('🚀 −' + Number(wave.fleetLost));
   return parts;
 }
@@ -3337,6 +3341,11 @@ function appendOfflineWaveEvents(data, out, now) {
     if ((Number(wave.civ) || 0) > 0) meta.lostCiv = Math.floor(Number(wave.civ) * 100) / 100;
     if ((Number(wave.metals) || 0) > 0) meta.lostMetals = Math.floor(wave.metals);
     if ((Number(wave.disabled) || 0) > 0) meta.planetsDisabled = Number(wave.disabled);
+    if ((Number(wave.destroyed) || 0) > 0) {
+      meta.planetsDestroyed = Number(wave.destroyed);
+      if (Number(wave.destroyedSystems) > 0) meta.systemsHit = Number(wave.destroyedSystems);
+      if (Number(wave.destroyedShare) > 0) meta.sharePct = Number(wave.destroyedShare);
+    }
     if ((Number(wave.fleetLost) || 0) > 0) meta.fleetLost = Number(wave.fleetLost);
 
     const label = wave.tierLabel || wave.tierKey || '';
@@ -3356,22 +3365,27 @@ function appendOfflineWaveEvents(data, out, now) {
   }
 
   const disabled = Math.max(0, Number(out.invasionLost) || 0);
-  if (disabled > 0) {
-    pushEvent('invasion_destroy', 'Вторжения повредили ' + disabled + ' планет(ы)',
-      { count: disabled, source: 'offline' }, '💀', '#ff2a2a');
+  const destroyed = Math.max(0, Number(out.invasionPlanetsDestroyed) || 0);
+  const destroyedShare = Math.max(0, Number(out.invasionPlanetsShare) || 0);
+  if (disabled > 0 || destroyed > 0) {
+    const shareLabel = destroyedShare > 0 ? ' (' + (destroyedShare >= 10 ? Math.round(destroyedShare) : destroyedShare.toFixed(1)) + '% империи)' : '';
+    pushEvent('invasion_destroy', 'Вторжения: ' + disabled + ' планет(ы) в простое, ' + destroyed + ' уничтожено' + shareLabel,
+      { count: disabled, planetsDestroyed: destroyed, sharePct: destroyedShare, source: 'offline' }, '💀', '#ff2a2a');
   }
   const level = Math.max(0, Number(out.neglectLevel) || 0);
   const executed = Math.max(0, Number(out.invasionAttacks) || 0);
   if (level > 0 && executed > 0) {
     pushEvent('galaxy_neglect',
       'Галактика в запустении ур.' + level + ': ' + executed + ' атак, повреждено систем: ' +
-      (Number(out.invasionSystemsDamaged) || 0) + ', планет: ' + disabled,
+      (Number(out.invasionSystemsDamaged) || 0) + ', планет: ' + disabled + ', уничтожено: ' + destroyed +
+      (destroyedShare > 0 ? ' (' + (destroyedShare >= 10 ? Math.round(destroyedShare) : destroyedShare.toFixed(1)) + '% империи)' : ''),
       {
         neglectLevel: level, awayHours: out.awayHours, attacks: executed,
         defended: Number(out.invasionDefended) || 0, lostDust: Math.floor(out.invasionLostDust || 0),
         lostEnergy: Math.floor(out.invasionDrainE || 0), lostCiv: Math.floor(out.invasionDrainC || 0),
         lostMetals: Math.floor(out.invasionLostMetals || 0),
         systemsDamaged: Number(out.invasionSystemsDamaged) || 0, planetsDisabled: disabled,
+        planetsDestroyed: destroyed, sharePct: destroyedShare,
         shieldProtected: !!out.shieldProtected,
       }, '☠️', '#ff2a2a');
   }

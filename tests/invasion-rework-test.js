@@ -265,6 +265,118 @@ function testFleetAlwaysOn() {
   assert('Флот: готов без Автобороны', g.fleetDefenseReady() === true);
 }
 
+// ★ Вторжение снова уничтожает планеты и масштабируется от империи.
+function makeRocky(seed) {
+  return { type: 'rocky', baseOrbitR: 100 + seed * 20, orbitR: 100 + seed * 20, mass: 1, diameter: 1, forming: false, seed: seed };
+}
+
+function testThreatScale() {
+  const g = createGame();
+  const S = prepareGame(g);
+  S.planets = [makeRocky(1)];
+  const small = g.invasionThreatScale();
+  S.planets = [];
+  for (let i = 1; i <= 120; i++) S.planets.push(makeRocky(i));
+  const big = g.invasionThreatScale();
+  assert('Масштаб: сила эскадры растёт с размером империи', big > small);
+  assert('Масштаб: потолок из конфига соблюдён', big <= Number(g.INVASION_CFG.scale.maxMult) + 1e-9);
+}
+
+function testPlanetDestruction() {
+  const g = createGame();
+  const S = prepareGame(g);
+  S.planets = [makeRocky(1), makeRocky(2), makeRocky(3), makeRocky(4), makeRocky(5)];
+  const inv = {
+    id: 'destr1', tierKey: 'siege', difficulty: 3, targetType: 'system', systemIdx: 0,
+    ships: [], hp: 0, maxHp: 100, planetSeed: S.planets[2].seed, notified: false,
+  };
+  const origRandom = Math.random;
+  Math.random = () => 0;
+  try {
+    g.applyInvasionAftermath(inv);
+  } finally {
+    Math.random = origRandom;
+  }
+  const minLeft = Number(g.INVASION_CFG.planetDestroy.minPlanetsLeft) || 0;
+  assert('Разрушение: планеты уничтожены', S.planets.length < 5, 'left=' + S.planets.length);
+  assert('Разрушение: система не осталась пустой', S.planets.length >= minLeft, 'left=' + S.planets.length);
+  assert('Разрушение: счётчик вторжения заполнен', Number(inv.destroyedPlanets) > 0);
+  assert('Разрушение: статистика планет-потерь ведётся', Number(S.stats.planetsLost) > 0);
+
+  // Мало планет — не трогаем, чтобы систему нельзя было стереть целиком.
+  S.planets = [makeRocky(11), makeRocky(12)];
+  const inv2 = {
+    id: 'destr2', tierKey: 'siege', difficulty: 3, targetType: 'system', systemIdx: 0,
+    ships: [], hp: 0, maxHp: 100, planetSeed: S.planets[0].seed, notified: false,
+  };
+  Math.random = () => 0;
+  try {
+    g.applyInvasionAftermath(inv2);
+  } finally {
+    Math.random = origRandom;
+  }
+  assert('Разрушение: минимум планет в системе защищён', S.planets.length >= minLeft && !inv2.destroyedPlanets);
+
+  // ★ Большая империя: урон масштабируется и разносится по системам.
+  S.planets = [makeRocky(200)];
+  S.otherSystems = [];
+  for (let i = 0; i < 40; i++) {
+    const list = [];
+    for (let j = 0; j < 5; j++) list.push(makeRocky(1000 + i * 10 + j));
+    S.otherSystems.push({ name: 'S' + i, starType: 'G', systemType: 'single', planets: list });
+  }
+  const countAll = function () {
+    let n = S.planets.length;
+    for (let i = 0; i < S.otherSystems.length; i++) n += S.otherSystems[i].planets.length;
+    return n;
+  };
+  const totalBefore = countAll();
+  const inv3 = {
+    id: 'destr3', tierKey: 'siege', difficulty: 3, targetType: 'system', systemIdx: 0,
+    ships: [], hp: 0, maxHp: 100, planetSeed: null, notified: false,
+  };
+  Math.random = () => 0;
+  try {
+    g.applyInvasionAftermath(inv3);
+  } finally {
+    Math.random = origRandom;
+  }
+  const totalAfter = countAll();
+  const systemsWithLoss = S.otherSystems.filter(function (s) { return s.planets.length < 5; }).length;
+  assert('Разрушение: масштабируется от размера империи', totalBefore - totalAfter > 3, 'lost=' + (totalBefore - totalAfter));
+  assert('Разрушение: удар задевает несколько систем', systemsWithLoss > 1, 'systems=' + systemsWithLoss);
+  assert('Разрушение: ни одна система не ниже минимума',
+    S.otherSystems.every(function (s) { return s.planets.length >= minLeft; }));
+
+  // ★ Офлайн-удар использует ту же шкалу.
+  const caps = { dust: 1e18, energy: 1e18, civ: 1e18, metals: 1e18 };
+  const beforeOffline = countAll();
+  let hit = null;
+  Math.random = () => 0;
+  try {
+    hit = g.applyInvasionHit('siege', caps, 2, { neglectLevel: 0 });
+  } finally {
+    Math.random = origRandom;
+  }
+  assert('Разрушение: офлайн тоже масштабируется', hit && Number(hit.destroyed) > 3, 'destroyed=' + (hit && hit.destroyed));
+  assert('Разрушение: офлайн уменьшил число планет', countAll() < beforeOffline);
+
+  // ★ Суточный потолок: не больше 30% империи за игровые сутки.
+  const beforeCap = countAll();
+  let capDestroyed = [];
+  Math.random = () => 0;
+  try {
+    capDestroyed = g.destroyPlanetsAcrossEmpire(1000000, { level: 5 });
+  } finally {
+    Math.random = origRandom;
+  }
+  const capCfg = g.INVASION_CFG.planetDestroy;
+  const capLimit = Math.ceil(beforeCap * Number(capCfg.dailyCapShareMax) * (1 + 1e-9));
+  assert('Разрушение: суточный потолок соблюдён',
+    capDestroyed.length <= Math.max(0, capLimit), 'destroyed=' + capDestroyed.length + ' cap=' + capLimit);
+  assert('Разрушение: после потолка больше не разрушает', g.destroyPlanetsAcrossEmpire(10, { level: 5 }).length === 0);
+}
+
 (function run() {
   console.log('========================================');
   console.log('🧪 ТЕСТЫ ВТОРЖЕНИЙ И УВЕДОМЛЕНИЙ');
@@ -278,6 +390,8 @@ function testFleetAlwaysOn() {
     testRichNotifications();
     testOfflineReportShortNumbers();
     testFleetAlwaysOn();
+    testThreatScale();
+    testPlanetDestruction();
   } catch (e) {
     console.error('❌ Исключение в тестах: ' + (e && e.stack || e));
     failed++;

@@ -128,6 +128,11 @@ const S = {
   dailyBonusClaimed: false,
   dailyDayIndex: 0,
   lastDailyReset: 0,
+  // ★ Уничтожение планет за игровые сутки (потолок 30% империи).
+  planetLossDay: 0,
+  planetLossCount: 0,
+  dailyQuests: null,   // план ежедневных заданий на день (цели от стадии)
+  dailyQuestsDay: 0,
 
   // ─── Вспомогательные таймеры ───
   lastTick: Date.now(),
@@ -230,6 +235,10 @@ function resetStateValues() {
   S.dailyBonusClaimed = false;
   S.dailyDayIndex = 0;
   S.lastDailyReset = 0;
+  S.dailyQuests = null;
+  S.planetLossDay = 0;
+  S.planetLossCount = 0;
+  S.dailyQuestsDay = 0;
 
   S.seenLore = [];
   S.seenMinigame = {};
@@ -685,6 +694,13 @@ function saveGame(opts) {
       cosmicTrail: S.cosmicTrail,
       stats: S.stats, dailyProgress: S.dailyProgress, dailyClaimed: S.dailyClaimed, dailyBonusClaimed: S.dailyBonusClaimed, lastDailyReset: S.lastDailyReset,
       dailyDayIndex: S.dailyDayIndex,
+      // ★ План ежедневок на день: цели считаются от стадии и не должны
+      //   пересчитываться между входами.
+      dailyQuests: S.dailyQuests || null,
+      dailyQuestsDay: S.dailyQuestsDay || 0,
+      // ★ Сколько планет вторжения уничтожили за текущие игровые сутки.
+      planetLossDay: S.planetLossDay || 0,
+      planetLossCount: S.planetLossCount || 0,
       
       // Лор и Журнал
       seenLore: S.seenLore, seenMinigame: S.seenMinigame,
@@ -937,6 +953,13 @@ function loadGame(localDataOverride) {
     if (typeof S.dailyBonusClaimed !== 'boolean') S.dailyBonusClaimed = false;
     if (typeof S.lastDailyReset !== 'number') S.lastDailyReset = 0;
     if (typeof S.dailyDayIndex !== 'number') S.dailyDayIndex = 0;
+    // ★ План ежедневок: при загрузке проверяем форму, готовый план
+    //   проверит achievements.js (ensureDailyQuests) и пересоберёт при старой версии.
+    if (!Array.isArray(S.dailyQuests)) S.dailyQuests = null;
+    if (typeof S.dailyQuestsDay !== 'number') S.dailyQuestsDay = 0;
+    // ★ Счётчик уничтоженных вторжениями планет за игровые сутки.
+    if (typeof S.planetLossDay !== 'number') S.planetLossDay = 0;
+    if (typeof S.planetLossCount !== 'number' || !isFinite(S.planetLossCount) || S.planetLossCount < 0) S.planetLossCount = 0;
     if (typeof S.boosterDay !== 'number') S.boosterDay = 0;
 
     // ─── 5. Лор, Журнал и Мини-игры ───

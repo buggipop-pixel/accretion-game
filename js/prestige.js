@@ -581,6 +581,14 @@ function performSupernova(level) {
     dailyProgress: S.dailyProgress || {},
     dailyClaimed: S.dailyClaimed || {},
     lastDailyReset: S.lastDailyReset || 0,
+    // ★ После Вспышки доход падает — старые цели ежедневок были бы
+    //   неподъёмными. Сбрасываем план: achievements.js пересоберёт его
+    //   под новую стадию (тот же игровой день).
+    dailyQuests: null,
+    dailyQuestsDay: 0,
+    // ★ Уничтожение планет считаем от новой (маленькой) империи.
+    planetLossDay: 0,
+    planetLossCount: 0,
     dailyReward: S.dailyReward || { day: 0, lastClaimed: 0 },
     // ★ Мировые события привязаны к реальному времени, а не к прогрессу.
     //   Вспышка не должна обнулять их таймеры и планировщик: иначе то же

@@ -243,10 +243,13 @@ function status(ts) {
     String(data.name).indexOf('undefined') === -1 &&
     String(data.amount).indexOf('undefined') === -1);
 
-  // Задания дня при этом считаются по своей формуле (минуты дохода).
-  const quest = g.dailyQuestRewardFor({ metalsMinutes: 10, dustMinutes: 5 });
-  assert('Ежедневки: награда заданий считается отдельно',
-    quest && quest.metals > 0 && quest.dust > 0);
+  // Задания дня адаптивны и у каждого своя награда (бустер / корабль / щит).
+  const quests = g.getDailyQuests();
+  assert('Ежедневки: задания дня собраны',
+    Array.isArray(quests) && quests.length === 3 && quests.every((q) => Number(q.target) > 0));
+  const types = quests.map((q) => (q.reward && q.reward.type) || '');
+  assert('Ежедневки: награды заданий различаются',
+    new Set(types).size === types.length && types.every(Boolean), types.join(','));
 }
 
 console.log('\n' + (failed === 0 ? '✅' : '❌') + ' ИТОГО: ' + passed + ' пройдено, ' + failed + ' провалено');

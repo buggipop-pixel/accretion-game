@@ -768,7 +768,7 @@ function applyOfflineProgress(fromTick, nowOverride) {
     cometEarned: 0, expEarned: 0, nightEnded: false,
     invasionAttacks: 0, invasionDefended: 0, invasionLost: 0,
     invasionDrainE: 0, invasionDrainC: 0, invasionLostDust: 0, invasionLostMetals: 0,
-    invasionSystemsDamaged: 0, neglectLevel: 0, awayHours: 0,
+    invasionSystemsDamaged: 0, invasionPlanetsDestroyed: 0, neglectLevel: 0, awayHours: 0,
     shieldProtected: false,
     fleetUpkeep: 0, fleetDeactivated: false,
   };
@@ -1108,6 +1108,10 @@ function offlineWaveLossParts(w) {
   if ((Number(w.civ) || 0) > 0) parts.push('🧬 ' + invasionShortNum(w.civ));
   if ((Number(w.metals) || 0) > 0) parts.push('⚙ ' + invasionShortNum(w.metals));
   if ((Number(w.disabled) || 0) > 0) parts.push('🪐 ' + Number(w.disabled));
+  if ((Number(w.destroyed) || 0) > 0) {
+    const share = Number(w.destroyedShare) > 0 ? ' ' + (Number(w.destroyedShare) >= 10 ? Math.round(Number(w.destroyedShare)) : Number(w.destroyedShare).toFixed(1)) + '%' : '';
+    parts.push('💀 ' + Number(w.destroyed) + share + (Number(w.destroyedSystems) > 0 ? ' (' + Number(w.destroyedSystems) + ' сист.)' : ''));
+  }
   if ((Number(w.fleetLost) || 0) > 0) parts.push('🚀 −' + Number(w.fleetLost));
   return parts;
 }
@@ -1207,7 +1211,9 @@ function simulateOfflineInvasions(elapsedSec, out) {
   //   если Автоборона истекла в середине ночи, ранние атаки она ещё отбивала.
   const attackWindowStart = startMs + Math.min(totalMs, protectedMs);
   const attackStepMs = unprotectedMs / attacks;
-  let defended = 0, executed = 0, lostDust = 0, lostE = 0, lostC = 0, lostM = 0, disabled = 0, lostFleet = 0;
+  let defended = 0, executed = 0, lostDust = 0, lostE = 0, lostC = 0, lostM = 0, disabled = 0, lostFleet = 0, destroyed = 0;
+  // ★ Для отчёта: сколько процентов империи снесли вторжения за отсутствие.
+  const planetsAtStart = (typeof totalPlanetCount === 'function') ? Math.max(0, Number(totalPlanetCount()) || 0) : 0;
   // ★ Журнал по каждой волне: что за атака, куда, чем кончилась и сколько унесла.
   const waves = [];
 
@@ -1230,13 +1236,15 @@ function simulateOfflineInvasions(elapsedSec, out) {
     const hit = applyInvasionHit(tierKey, caps, targetIdx, { neglectLevel: level, at: attackTime });
     lostDust += hit.dust; lostE += hit.energy; lostC += hit.civ; lostM += hit.metals;
     disabled += hit.disabled;
+    destroyed += Number(hit.destroyed) || 0;
     const fleetLost = applyOfflineFleetLoss(tier);
     lostFleet += fleetLost;
     waves.push({
       ts: attackTime, tierKey: tierKey, tierLabel: hit.tierLabel || tier.label || tierKey,
       difficulty: hit.difficulty || Number(tier.difficulty) || 1, outcome: 'breached',
       systemIdx: targetIdx, dust: hit.dust, energy: hit.energy, civ: hit.civ,
-      metals: hit.metals, disabled: hit.disabled, fleetLost: fleetLost,
+      metals: hit.metals, disabled: hit.disabled, destroyed: hit.destroyed,
+      destroyedSystems: hit.destroyedSystems, destroyedShare: hit.destroyedShare, fleetLost: fleetLost,
     });
     caps.dust = Math.max(0, caps.dust - hit.dust);
     caps.energy = Math.max(0, caps.energy - hit.energy);
@@ -1263,6 +1271,10 @@ function simulateOfflineInvasions(elapsedSec, out) {
   out.invasionLostMetals = Math.floor(lostM);
   out.invasionFleetLost = lostFleet;
   out.invasionWaves = waves;
+  out.invasionPlanetsDestroyed = destroyed;
+  out.invasionPlanetsShare = planetsAtStart > 0
+    ? Math.round((destroyed / planetsAtStart) * 10000) / 100
+    : 0;
 
   // ★ Подробный отчёт в Telegram после возвращения в игру.
   if (executed > 0 && typeof notifyEvent === 'function') {
@@ -1270,7 +1282,9 @@ function simulateOfflineInvasions(elapsedSec, out) {
       '⏳ Отсутствие: ' + out.awayHours + ' ч',
       '⚔️ Атак: ' + executed + ' · отбито: ' + defended,
       '💸 Потери: ✦ ' + invasionShortNum(lostDust) + ', ⚡ ' + invasionShortNum(lostE) + ', 🧬 ' + (lostC >= 1000 ? invasionShortNum(lostC) : (Math.round(lostC * 100) / 100)) + ', ⚙ ' + invasionShortNum(lostM),
-      '🪐 Планет в простое: ' + disabled + (systemsDamaged > 0 ? ' · систем: ' + systemsDamaged : ''),
+      '🪐 Планет в простое: ' + disabled +
+        (destroyed > 0 ? ' · уничтожено: ' + destroyed + ' (' + out.invasionPlanetsShare + '% империи)' : '') +
+        (systemsDamaged > 0 ? ' · систем: ' + systemsDamaged : ''),
     ];
     if (lostFleet > 0) lines.push('🚀 Потеряно кораблей флота: ' + lostFleet);
     if (level > 0) lines.push('☠️ Запустение: ур.' + level);
@@ -1302,6 +1316,10 @@ function simulateOfflineInvasions(elapsedSec, out) {
       if ((Number(wave.civ) || 0) > 0) meta.lostCiv = Math.floor(wave.civ * 100) / 100;
       if ((Number(wave.metals) || 0) > 0) meta.lostMetals = Math.floor(wave.metals);
       if ((Number(wave.disabled) || 0) > 0) meta.planetsDisabled = Number(wave.disabled);
+      if ((Number(wave.destroyed) || 0) > 0) {
+        meta.planetsDestroyed = Number(wave.destroyed);
+        if (Number(wave.destroyedSystems) > 0) meta.systemsHit = Number(wave.destroyedSystems);
+      }
       if ((Number(wave.fleetLost) || 0) > 0) meta.fleetLost = Number(wave.fleetLost);
       let text;
       if (wave.outcome === 'repelled') {
@@ -1315,8 +1333,8 @@ function simulateOfflineInvasions(elapsedSec, out) {
     }
   }
 
-  if (disabled > 0 && typeof addEvent === 'function') {
-    addEvent('invasion_destroy', 'Вторжения повредили ' + disabled + ' планет(ы)', { meta: { count: disabled, source: 'offline' } });
+  if ((disabled > 0 || destroyed > 0) && typeof addEvent === 'function') {
+    addEvent('invasion_destroy', 'Вторжения: ' + disabled + ' планет(ы) в простое, ' + destroyed + ' уничтожено', { meta: { count: disabled, planetsDestroyed: destroyed, source: 'offline' } });
   }
   if (level > 0 && executed > 0 && typeof addEvent === 'function') {
     addEvent('galaxy_neglect',
@@ -1336,14 +1354,179 @@ window.__flushDeferredOfflineNotify = function () {
   }
 };
 
+// ★ Сколько планет уничтожает прорвавшееся вторжение НА ЭТОЙ СТАДИИ.
+//   Малые империи теряют 1–3 планеты (это ощутимо), огромные —
+//   долю от всех планет: на 7500 планет потеря трёх ничего не значит.
+function invasionDestroySettings(tier, level) {
+  const cfg = (INVASION_CFG && INVASION_CFG.planetDestroy) || {};
+  if (!cfg || cfg.enabled === false) return null;
+  const diff = Math.max(1, Math.min(3, Number(tier && tier.difficulty) || 1));
+  const lvl = Math.max(0, Number(level) || 0);
+  const baseChance = Number(cfg.chanceByDifficulty && cfg.chanceByDifficulty[diff]) || 0;
+  const chance = Math.min(Number(cfg.chanceMax) || 0.95,
+    baseChance + lvl * (Number(cfg.chancePerNeglectLevel) || 0));
+  const minLeft = Math.max(0, Number(cfg.minPlanetsLeft) || 0);
+  const total = (typeof totalPlanetCount === 'function')
+    ? Math.max(0, Number(totalPlanetCount()) || 0)
+    : 0;
+  const baseCount = (Number(cfg.planetsByDifficulty && cfg.planetsByDifficulty[diff]) || 1)
+    + lvl * (Number(cfg.extraPerNeglectLevel) || 0);
+  // ★ Доля от империи за один прорыв, но не больше perBreachCapShare.
+  const share = Math.min(Number(cfg.perBreachCapShare) || 0.04,
+    (Number(cfg.shareByDifficulty && cfg.shareByDifficulty[diff]) || 0)
+    + lvl * (Number(cfg.sharePerNeglectLevel) || 0));
+  // До 20 планет работает только базовый пол: там каждая планета на счету.
+  // Дальше включается доля от империи — иначе на тысячах систем урон незаметен.
+  const scaled = total >= 20 ? Math.ceil(total * share) : 0;
+  const count = Math.min(Number(cfg.maxPlanetsPerHit) || 5000, baseCount + scaled);
+  return { chance: chance, count: count, minLeft: minLeft, total: total, share: share };
+}
+
+// Все системы, где можно уничтожать планеты (кроме Прайм).
+function invasionDestroySystems() {
+  const list = [];
+  const active = Number(S.activeSystemIdx) || 0;
+  if (Array.isArray(S.planets)) list.push({ idx: active, planets: S.planets, sys: null });
+  const others = Array.isArray(S.otherSystems) ? S.otherSystems : [];
+  for (let i = 0; i < others.length; i++) {
+    if (i === active) continue;
+    const sys = others[i];
+    if (sys && Array.isArray(sys.planets)) list.push({ idx: i, planets: sys.planets, sys: sys });
+  }
+  return list.filter(function (s) {
+    if (!Array.isArray(s.planets)) return false;
+    // Прайм-системы неприкосновенны. Флаги проверяем и напрямую:
+    // в серверном sandbox prime.js может быть не загружен.
+    if (s.sys && (s.sys.isPrime === true || s.sys.primeData || s.sys.primeSystem)) return false;
+    if (!s.sys && S.primeSystem) return false;
+    if (typeof isPrimeTargetIdx === 'function' && isPrimeTargetIdx(s.idx)) return false;
+    return true;
+  });
+}
+
+// ★ Уничтожает count планет по ВСЕЙ империи: сначала в атакованной системе,
+//   потом равномерно по остальным. Ни одна система не опускается ниже minLeft.
+//   Возвращает список { planet, systemIdx }.
+function destroyPlanetsAcrossEmpire(count, opts) {
+  opts = opts || {};
+  const cfg = (INVASION_CFG && INVASION_CFG.planetDestroy) || {};
+  const minLeft = Math.max(0, Number(cfg.minPlanetsLeft) || 0);
+  let budget = Math.max(0, Math.floor(Number(count) || 0));
+  if (budget <= 0) return [];
+
+  // ★ Суточный потолок: обычно 10% империи, до 30% при запустении.
+  //   Иначе серия из десятков волн стирала бы империю в ноль.
+  const now = Date.now();
+  const dayIdx = (typeof serverDayIndex === 'function')
+    ? serverDayIndex(now)
+    : Math.floor(now / 86400000);
+  if (Number(S.planetLossDay) !== dayIdx) {
+    S.planetLossDay = dayIdx;
+    S.planetLossCount = 0;
+  }
+  const total = (typeof totalPlanetCount === 'function')
+    ? Math.max(0, Number(totalPlanetCount()) || 0)
+    : 0;
+  const lvl = Math.max(0, Number(opts.level) || 0);
+  const capBase = Math.max(0, Number(cfg.dailyCapShareBase) || 0.10);
+  const capPerLvl = Math.max(0, Number(cfg.dailyCapSharePerNeglectLevel) || 0.04);
+  const capMax = Math.max(capBase, Number(cfg.dailyCapShareMax) || 0.30);
+  const dailyCapShare = Math.min(1, Math.min(capMax, capBase + lvl * capPerLvl));
+  // Для крошечных империй не получается «10%» — но хотя бы одна планета.
+  const dailyCap = Math.max(1, Math.ceil(total * dailyCapShare));
+  budget = Math.min(budget, Math.max(0, dailyCap - (Number(S.planetLossCount) || 0)));
+  if (budget <= 0) return [];
+
+  const systems = invasionDestroySystems().filter(function (s) {
+    return s.planets.length > minLeft;
+  });
+  const destroyed = [];
+  const preferIdx = Number(opts.systemIdx);
+  const prefer = systems.find(function (s) { return s.idx === preferIdx; });
+
+  const takeFrom = function (sys) {
+    if (!sys || sys.planets.length <= minLeft) return false;
+    const pool = sys.planets.filter(function (p) { return p && !p.forming; });
+    if (!pool.length) return false;
+    const planet = pool[Math.floor(Math.random() * pool.length)];
+    const at = sys.planets.indexOf(planet);
+    if (at < 0) return false;
+    sys.planets.splice(at, 1);
+    destroyed.push({ planet: planet, systemIdx: sys.idx });
+    budget--;
+    return true;
+  };
+
+  // Планета, по которой пришёлся удар, — первой.
+  if (opts.planet && prefer) {
+    const at = prefer.planets.indexOf(opts.planet);
+    if (at >= 0 && prefer.planets.length - 1 >= minLeft) {
+      destroyed.push({ planet: prefer.planets.splice(at, 1)[0], systemIdx: prefer.idx });
+      budget--;
+    }
+  }
+  // ★ Атакованную систему не стираем целиком: на большой империи в ней
+  //   должна остаться жизнь, а остальной урон идёт по другим системам.
+  //   Если же разносить некуда (одна система) — добиваем её.
+  let preferQuota = 0;
+  if (prefer) {
+    let otherCapacity = 0;
+    for (let i = 0; i < systems.length; i++) {
+      const s = systems[i];
+      if (s === prefer) continue;
+      otherCapacity += Math.max(0, s.planets.length - minLeft);
+    }
+    const preferCapacity = Math.max(0, prefer.planets.length - minLeft);
+    preferQuota = Math.min(preferCapacity,
+      Math.max(0, budget - otherCapacity),
+      Math.max(1, Math.ceil(budget * 0.25)));
+  }
+  while (budget > 0 && preferQuota > 0 && prefer && prefer.planets.length > minLeft) {
+    if (!takeFrom(prefer)) break;
+    preferQuota--;
+  }
+  // Остаток — по всей империи. Пул систем поддерживаем и сокращаем на месте,
+  // чтобы уничтожение тысяч планет не было O(планеты × системы).
+  const spread = systems.filter(function (s) {
+    return s !== prefer && s.planets.length > minLeft;
+  });
+  while (budget > 0 && spread.length > 0) {
+    const i = Math.floor(Math.random() * spread.length);
+    const sys = spread[i];
+    if (!takeFrom(sys)) {
+      spread[i] = spread[spread.length - 1];
+      spread.pop();
+      continue;
+    }
+    if (sys.planets.length <= minLeft) {
+      spread[i] = spread[spread.length - 1];
+      spread.pop();
+    }
+  }
+  // Если осталось место только в атакованной системе — добиваем её.
+  while (budget > 0 && prefer && prefer.planets.length > minLeft) {
+    if (!takeFrom(prefer)) break;
+  }
+
+  if (destroyed.length > 0) {
+    S.planetLossCount = (Number(S.planetLossCount) || 0) + destroyed.length;
+    if (!S.stats) S.stats = {};
+    S.stats.planetsLost = (Number(S.stats.planetsLost) || 0) + destroyed.length;
+  }
+  return destroyed;
+}
+window.invasionDestroySettings = invasionDestroySettings;
+window.destroyPlanetsAcrossEmpire = destroyPlanetsAcrossEmpire;
+
 // ★ Наносит урон одного удачного вторжения. Возвращает фактический урон.
+// targetIdx — по какой системе бьёт; opts.neglectLevel усиливает удар.
 // targetIdx — по какой системе бьёт; opts.neglectLevel усиливает удар.
 function applyInvasionHit(tierKey, caps, targetIdx, opts) {
   opts = opts || {};
   const cfg = INVASION_CFG;
   const n = (cfg && cfg.neglect) || {};
   const tier = cfg.tiers[tierKey] || cfg.tiers.raid;
-  const out = { dust: 0, energy: 0, civ: 0, metals: 0, disabled: 0, difficulty: Math.max(1, Math.min(3, Number(tier.difficulty) || 1)), tierLabel: tier.label || tierKey };
+  const out = { dust: 0, energy: 0, civ: 0, metals: 0, disabled: 0, destroyed: 0, difficulty: Math.max(1, Math.min(3, Number(tier.difficulty) || 1)), tierLabel: tier.label || tierKey };
   const level = Math.max(0, Number(opts.neglectLevel) || 0);
   const target = (typeof targetIdx === 'number' && isFinite(targetIdx))
     ? targetIdx
@@ -1401,7 +1584,7 @@ function applyInvasionHit(tierKey, caps, targetIdx, opts) {
     };
   }
 
-  // 3) повреждение планет ИМЕННО атакованной системы: простой, не удаление
+  // 3) планеты ИМЕННО атакованной системы: часть уничтожается, остальные простаивают
   const activeIdx = Number(S.activeSystemIdx) || 0;
   let planets;
   if (target === activeIdx) {
@@ -1412,6 +1595,29 @@ function applyInvasionHit(tierKey, caps, targetIdx, opts) {
     if (!targetSys || !Array.isArray(targetSys.planets)) return out;
     planets = targetSys.planets;
   }
+
+  // ★ ВТОРЖЕНИЕ УНИЧТОЖАЕТ ПЛАНЕТЫ С МАСШТАБОМ ОТ ИМПЕРИИ.
+  //   На стадии планет — 1–3 штуки (ощутимо), на тысячах систем —
+  //   доля от всех планет, разнесённая по разным системам.
+  const destroyPlan = invasionDestroySettings(tier, level);
+  if (destroyPlan && Math.random() < destroyPlan.chance) {
+    const doomed = destroyPlanetsAcrossEmpire(destroyPlan.count, { systemIdx: target, level: level });
+    if (doomed.length > 0) {
+      const totalNow = (typeof totalPlanetCount === 'function') ? Math.max(0, Number(totalPlanetCount()) || 0) : 0;
+      const totalBefore = totalNow + doomed.length;
+      const sharePct = totalBefore > 0 ? (doomed.length / totalBefore) * 100 : 0;
+      out.destroyed = doomed.length;
+      out.destroyedSystems = new Set(doomed.map(function (d) { return d.systemIdx; })).size;
+      out.destroyedShare = Math.round(sharePct * 100) / 100;
+      if (typeof addEvent === 'function') {
+        const pctLabel = sharePct >= 10 ? String(Math.round(sharePct)) : sharePct.toFixed(1);
+        addEvent('invasion_destroy',
+          'Вторжение уничтожило планет: ' + doomed.length + ' (' + pctLabel + '% империи) в ' + out.destroyedSystems + ' системах',
+          { meta: { systemIdx: target, tierKey: tierKey, planetsDestroyed: doomed.length, systemsHit: out.destroyedSystems, sharePct: out.destroyedShare, source: 'offline' } });
+      }
+    }
+  }
+
   const alive = planets.filter(function(p) { return p && !p.forming && !(p.disabledUntil > now); });
   const want = (Number(tier.disablePlanets) || 0) + level * (Number(n.planetDisablePerLevel) || 0);
   const canDisable = Math.max(0, Math.min(want, planets.length - 1));

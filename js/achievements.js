@@ -73,16 +73,14 @@ function checkAchievements() {
   }
 }
 
-// ─── Ежедневные задания (3 штуки в день) ───────────────────────
-// ★ Награда ежедневок теперь в МИНУТАХ ДОХОДА, а не в фиксированных
-//   металлах: 50 ⚙ бессмысленны и на старте, и в империи на 2000 систем.
-const DAILY_QUESTS = [
-  { id: 'd_dust', name: 'Собери 100K пыли', desc: 'За сегодня', target: 100000, metalsMinutes: 12, dustMinutes: 6 },
-  { id: 'd_click', name: 'Сделай 50 кликов', desc: 'За сегодня', target: 50, metalsMinutes: 8, dustMinutes: 4 },
-  { id: 'd_planet', name: 'Собери 3 планеты', desc: 'За сегодня', target: 3, metalsMinutes: 16, dustMinutes: 8 },
-];
+// ─── Ежедневные задания ───────────────────────────────────────
+// ★ ЦЕЛИ АДАПТИВНЫЕ. Раньше было «100K пыли / 50 кликов / 3 планеты»
+//   на любой стадии: на империи из 7500 планет пыль закрывалась за тик,
+//   а «3 планеты» вообще нельзя было собрать — в системе максимум 8 планет,
+//   и она быстро заполняется. Теперь цель считается от дохода и размера
+//   империи, а у каждого задания СВОЯ награда: бустер, корабль, щит.
 
-// Бонус за все 3 задания дня — тоже в минутах дохода.
+// Бонус за все задания дня — в минутах дохода (растёт вместе с империей).
 const DAILY_FULL_BONUS = { metalsMinutes: 30, dustMinutes: 15, energyMinutes: 10 };
 
 function dailyIncomeRates() {
@@ -93,19 +91,115 @@ function dailyIncomeRates() {
   };
 }
 
-// Награда растёт вместе с империей: никогда не обесценивается.
-// ★ Имя НЕ dailyRewardFor: в config.js уже есть глобальная dailyRewardFor(day,
-//   rates, systems) для модалки «Ежедневные награды». Два одинаковых имени в
-//   classic-скриптах перетирали друг друга, и модалка показывала undefined.
-function dailyQuestRewardFor(q) {
-  const rate = dailyIncomeRates();
-  return {
-    metals: Math.max(500, Math.floor(rate.metals * 60 * (Number(q.metalsMinutes) || 0))),
-    dust: Math.max(2000, Math.floor(rate.dust * 60 * (Number(q.dustMinutes) || 0))),
-    energy: Math.max(500, Math.floor(rate.energy * 60 * (Number(q.energyMinutes) || 0))),
-  };
+// fmt живёт в ui.js, а серверный sandbox (lib/game-core.js) его не грузит.
+function dailyFmt(n) {
+  const v = Number(n);
+  if (!isFinite(v)) return '0';
+  return (typeof fmt === 'function') ? fmt(v) : String(Math.floor(v));
 }
 
+// Сколько планет у игрока во всех системах (без обращения к приватным полям).
+function dailyPlanetTotal() {
+  if (typeof totalPlanetCount === 'function') {
+    try {
+      const n = Number(totalPlanetCount());
+      if (isFinite(n) && n >= 0) return n;
+    } catch (e) { /* fallback ниже */ }
+  }
+  let total = Array.isArray(S.planets) ? S.planets.length : 0;
+  if (Array.isArray(S.otherSystems)) {
+    for (let i = 0; i < S.otherSystems.length; i++) {
+      const sys = S.otherSystems[i];
+      if (sys && Array.isArray(sys.planets)) total += sys.planets.length;
+    }
+  }
+  return total;
+}
+
+// Округление цели вверх до 2 значащих цифр: 123456 -> 130000.
+function dailyTargetRound(value) {
+  const v = Math.max(1, Math.ceil(Number(value) || 1));
+  const pow = Math.pow(10, Math.max(0, Math.floor(Math.log10(v)) - 1));
+  return Math.ceil(v / pow) * pow;
+}
+
+function buildDailyQuests() {
+  const rates = dailyIncomeRates();
+  const planets = dailyPlanetTotal();
+  const systems = Math.max(1, Number(S.systems) || 1);
+  const boostMult = (typeof PREMIUM_CFG !== 'undefined' && PREMIUM_CFG.booster && Number(PREMIUM_CFG.booster.incomeMult)) || 2;
+
+  // Пыль: ~15 минут твоей добычи. Минимум 20K — чтобы на старте было ощутимо.
+  const dustTarget = dailyTargetRound(Math.max(20000, rates.dust * 60 * 15));
+
+  // Клики: ручная работа, растёт логарифмически от размера империи (40..90).
+  const clickTarget = Math.max(40, Math.min(90,
+    40 + Math.floor(Math.log10(Math.max(10, planets)) * 12)));
+
+  // Вторжения: на большой империи просим отбить две атаки.
+  const invasionTarget = (systems >= 50 || planets >= 200) ? 2 : 1;
+
+  return [
+    {
+      id: 'd_dust',
+      name: 'Собери ' + dailyFmt(dustTarget) + ' пыли',
+      desc: 'Цель = ~15 минут твоей добычи',
+      target: dustTarget,
+      reward: { type: 'booster', hours: 1 },
+      rewardLabel: '⚡ Бустер ×' + boostMult + ' на 1 ч',
+    },
+    {
+      id: 'd_click',
+      name: 'Сделай ' + clickTarget + ' кликов',
+      desc: 'Клик по космосу засчитывается',
+      target: clickTarget,
+      reward: { type: 'ship', shipKey: 'dreadnought', count: 1 },
+      rewardLabel: '🚀 Дредноут ×1',
+    },
+    {
+      id: 'd_invasion',
+      name: 'Отбей ' + invasionTarget + (invasionTarget === 1 ? ' вторжение' : ' вторжения'),
+      desc: 'Сбей эскадру или отпугни обороной',
+      target: invasionTarget,
+      reward: { type: 'shield', hours: 4 },
+      rewardLabel: '🛡 Щит обороны 4 ч',
+    },
+  ];
+}
+
+function currentDailyDayIndex() {
+  return (typeof serverDayIndex === 'function')
+    ? serverDayIndex(Date.now())
+    : Math.floor(Date.now() / 86400000);
+}
+
+// План дня хранится в сейве, чтобы цели не «прыгали» между входами.
+function ensureDailyQuests() {
+  const dayIdx = currentDailyDayIndex();
+  const list = S.dailyQuests;
+  const broken = !Array.isArray(list) || list.length === 0 ||
+    Number(S.dailyQuestsDay) !== dayIdx ||
+    list.some(function (q) {
+      return !q || typeof q.id !== 'string' || !(Number(q.target) > 0) ||
+        !q.reward || typeof q.reward.type !== 'string';
+    });
+  if (broken) {
+    S.dailyQuests = buildDailyQuests();
+    S.dailyQuestsDay = dayIdx;
+  }
+  if (!S.dailyProgress || typeof S.dailyProgress !== 'object') S.dailyProgress = {};
+  for (let i = 0; i < S.dailyQuests.length; i++) {
+    const id = S.dailyQuests[i].id;
+    if (typeof S.dailyProgress[id] !== 'number' || !isFinite(S.dailyProgress[id])) S.dailyProgress[id] = 0;
+  }
+  return S.dailyQuests;
+}
+
+function getDailyQuests() {
+  return ensureDailyQuests();
+}
+
+// Ресурсная награда (бонус за все задания дня).
 function grantDailyReward(rew) {
   const capRaw = (typeof metalsCap === 'function') ? Number(metalsCap()) : Infinity;
   const curMetals = Math.max(0, Number(S.metalAmount) || 0);
@@ -115,6 +209,41 @@ function grantDailyReward(rew) {
   if (d > 0) { S.dust = Math.max(0, Number(S.dust) || 0) + d; S.dustTotal = Math.max(0, Number(S.dustTotal) || 0) + d; }
   S.energy = Math.max(0, Number(S.energy) || 0) + Math.max(0, Math.floor(Number(rew.energy) || 0));
   return rew;
+}
+
+// ★ Награда по типу задания: бустер дохода / корабль / щит обороны.
+function grantDailyQuestReward(q) {
+  const r = (q && q.reward) || {};
+  const now = Date.now();
+
+  if (r.type === 'booster') {
+    const hours = Math.max(0.1, Number(r.hours) || 1);
+    if (!S.boosters) S.boosters = { incomeUntil: 0 };
+    const base = Math.max(now, Number(S.boosters.incomeUntil) || 0);
+    S.boosters.incomeUntil = base + hours * 3600 * 1000;
+    const mult = (typeof PREMIUM_CFG !== 'undefined' && PREMIUM_CFG.booster && Number(PREMIUM_CFG.booster.incomeMult)) || 2;
+    return '⚡ Бустер дохода ×' + mult + ' на ' + hours + ' ч';
+  }
+
+  if (r.type === 'ship') {
+    const ships = (typeof FLEET_CFG !== 'undefined' && FLEET_CFG.ships) ? FLEET_CFG.ships : {};
+    const key = ships[r.shipKey] ? r.shipKey : (ships.dreadnought ? 'dreadnought' : Object.keys(ships)[0]);
+    if (!key) return '🚀 Корабль (Верфь ещё недоступна)';
+    const count = Math.max(1, Math.floor(Number(r.count) || 1));
+    if (!S.fleet) S.fleet = {};
+    S.fleet[key] = Math.max(0, Number(S.fleet[key]) || 0) + count;
+    S.fleetActive = true;
+    return '🚀 ' + (ships[key].name || 'Корабль') + ' ×' + count;
+  }
+
+  if (r.type === 'shield') {
+    const hours = Math.max(0.5, Number(r.hours) || 4);
+    const base = Math.max(now, Number(S.defenseShieldUntil) || 0);
+    S.defenseShieldUntil = base + hours * 3600 * 1000;
+    return '🛡 Щит обороны на ' + hours + ' ч';
+  }
+
+  return '🎁 Награда';
 }
 
 function checkDailyReset() {
@@ -127,47 +256,61 @@ function checkDailyReset() {
   if (newDay || lastReset === 0) {
     S.lastDailyReset = now;
     S.dailyDayIndex = dayIdx;
-    S.dailyProgress = { d_dust: 0, d_click: 0, d_planet: 0 };
+    S.dailyProgress = {};
     S.dailyClaimed = {};
     S.dailyBonusClaimed = false;
+    // ★ Новый день — новые цели под текущую стадию игрока.
+    S.dailyQuests = buildDailyQuests();
+    S.dailyQuestsDay = dayIdx;
     saveGame();
+  } else {
+    ensureDailyQuests();
   }
 }
 
 function trackDaily(type, amount) {
-  if (!S.dailyProgress) S.dailyProgress = { d_dust: 0, d_click: 0, d_planet: 0 };
-  if (S.dailyProgress[type] !== undefined) {
-    S.dailyProgress[type] += amount;
-  }
+  if (!type) return;
+  const add = Number(amount);
+  if (!(add > 0)) return;
+  if (!S.dailyProgress || typeof S.dailyProgress !== 'object') S.dailyProgress = {};
+  if (typeof S.dailyProgress[type] !== 'number' || !isFinite(S.dailyProgress[type])) S.dailyProgress[type] = 0;
+  S.dailyProgress[type] += add;
 }
 
 function claimDaily(id) {
-  const q = DAILY_QUESTS.find(function(q) { return q.id === id; });
-  if (!q) return;
+  const quests = getDailyQuests();
+  const q = quests.find(function (x) { return x.id === id; });
+  if (!q) return false;
   if (!S.dailyClaimed) S.dailyClaimed = {};
-  if (S.dailyClaimed[id]) return;
-  
+  if (S.dailyClaimed[id]) return false;
+
   const progress = (S.dailyProgress && S.dailyProgress[id]) || 0;
-  if (progress >= q.target) {
-    S.dailyClaimed[id] = true;
-    // ★ Награда в минутах дохода — полезна на любом этапе игры.
-    const rew = grantDailyReward(dailyQuestRewardFor(q));
-    const f = (typeof fmt === 'function') ? fmt : function (n) { return String(Math.floor(n)); };
-    toast('🎁 Награда получена', '+' + f(rew.metals) + ' ⚙ · +' + f(rew.dust) + ' ✦ · +' + f(rew.energy) + ' ⚡');
-    // Бонус за все три задания дня.
-    const doneCount = DAILY_QUESTS.filter(function (x) { return S.dailyClaimed[x.id]; }).length;
-    if (doneCount >= DAILY_QUESTS.length && !S.dailyBonusClaimed) {
-      S.dailyBonusClaimed = true;
-      const bonus = grantDailyReward({
-        metals: Math.max(1500, Math.floor(dailyIncomeRates().metals * 60 * DAILY_FULL_BONUS.metalsMinutes)),
-        dust: Math.max(5000, Math.floor(dailyIncomeRates().dust * 60 * DAILY_FULL_BONUS.dustMinutes)),
-        energy: Math.max(1000, Math.floor(dailyIncomeRates().energy * 60 * DAILY_FULL_BONUS.energyMinutes)),
-      });
-      toast('🏅 Все задания дня', '+' + f(bonus.metals) + ' ⚙ · +' + f(bonus.dust) + ' ✦ · +' + f(bonus.energy) + ' ⚡');
+  if (!(progress >= q.target)) return false;
+
+  S.dailyClaimed[id] = true;
+  const rewardText = grantDailyQuestReward(q);
+  if (typeof toast === 'function') toast('🎁 Награда получена', rewardText);
+  if (!S.stats) S.stats = {};
+  S.stats.dailyClaims = (Number(S.stats.dailyClaims) || 0) + 1;
+
+  // Бонус за все задания дня — ресурсы в минутах дохода.
+  const doneCount = quests.filter(function (x) { return S.dailyClaimed[x.id]; }).length;
+  if (doneCount >= quests.length && !S.dailyBonusClaimed) {
+    S.dailyBonusClaimed = true;
+    const rates = dailyIncomeRates();
+    const bonus = grantDailyReward({
+      metals: Math.max(1500, Math.floor(rates.metals * 60 * DAILY_FULL_BONUS.metalsMinutes)),
+      dust: Math.max(5000, Math.floor(rates.dust * 60 * DAILY_FULL_BONUS.dustMinutes)),
+      energy: Math.max(1000, Math.floor(rates.energy * 60 * DAILY_FULL_BONUS.energyMinutes)),
+    });
+    if (typeof toast === 'function') {
+      toast('🏅 Все задания дня', '+' + dailyFmt(bonus.metals) + ' ⚙ · +' + dailyFmt(bonus.dust) + ' ✦ · +' + dailyFmt(bonus.energy) + ' ⚡');
     }
-    saveGame();
-    renderAchievements();
   }
+
+  saveGame();
+  renderAchievements();
+  return true;
 }
 
 // ─── UI Модалки ─────────────────────────────────────────────────
@@ -216,31 +359,32 @@ function renderAchievements() {
   
   // --- Ежедневные ---
   html += '<div class="ach-section"><div class="ach-sec-title">📅 Ежедневные</div>';
-  for (let i = 0; i < DAILY_QUESTS.length; i++) {
-    const q = DAILY_QUESTS[i];
+  // ★ План дня собирается под текущую стадию: меньше дохода — меньшие цели.
+  const dailyQuests = getDailyQuests();
+  for (let i = 0; i < dailyQuests.length; i++) {
+    const q = dailyQuests[i];
     const prog = (S.dailyProgress && S.dailyProgress[q.id]) || 0;
     const isClaimed = S.dailyClaimed && S.dailyClaimed[q.id];
     const isReady = prog >= q.target;
-    // ★ Показываем реальную награду в минутах дохода — она растёт с империей.
-    const qRew = (typeof dailyQuestRewardFor === 'function') ? dailyQuestRewardFor(q) : { metals: 0, dust: 0 };
-    const rwLabel = '⚙' + (q.metalsMinutes || 0) + 'м ✦' + (q.dustMinutes || 0) + 'м';
-    const rwFull = (typeof fmt === 'function')
-      ? fmt(qRew.metals) + ' ⚙ · ' + fmt(qRew.dust) + ' ✦'
-      : rwLabel;
-    
+    const rwLabel = q.rewardLabel || '🎁 Награда';
+    const curLabel = dailyFmt(Math.min(prog, q.target));
+    const targetLabel = dailyFmt(q.target);
+
     html += '<div class="ach-item">';
     html += '<div class="ach-info"><div class="ach-name">' + q.name + '</div>';
-    html += '<div class="ach-desc">Награда: ' + rwFull + '</div>';
-    html += '<div class="ach-prog">' + Math.min(prog, q.target) + ' / ' + q.target + '</div></div>';
+    html += '<div class="ach-desc">' + (q.desc || 'За сегодня') + '</div>';
+    html += '<div class="ach-desc">Награда: ' + rwLabel + '</div>';
+    html += '<div class="ach-prog">' + curLabel + ' / ' + targetLabel + '</div></div>';
     if (isClaimed) {
       html += '<button class="ach-btn claimed" disabled>✓</button>';
     } else if (isReady) {
-      html += '<button class="ach-btn ready" onclick="claimDaily(\'' + q.id + '\')">Забрать ' + rwLabel + '</button>';
+      html += '<button class="ach-btn ready" onclick="claimDaily(\'' + q.id + '\')">Забрать</button>';
     } else {
-      html += '<button class="ach-btn" disabled>' + rwLabel + '</button>';
+      html += '<button class="ach-btn" disabled>🎯</button>';
     }
     html += '</div>';
   }
+  html += '<div class="ach-desc" style="font-size:9px;margin-top:2px;">Цели подстраиваются под твою стадию — каждый день заново.</div>';
   html += '</div>';
 
   // --- Достижения ---
@@ -300,4 +444,6 @@ window.craftPrimeFromParts = craftPrimeFromParts;
 window.checkDailyReset = checkDailyReset;
 window.trackDaily = trackDaily;
 window.claimDaily = claimDaily;
+window.getDailyQuests = getDailyQuests;
+window.buildDailyQuests = buildDailyQuests;
 window.openAchievements = openAchievements;

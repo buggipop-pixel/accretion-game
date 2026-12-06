@@ -2975,6 +2975,9 @@ const gain = safeDustPerSec() * dt;
 const actualGain = Math.min(dustCap - S.dust, gain);
 S.dust = (S.dust || 0) + actualGain;
 S.dustTotal = (S.dustTotal || 0) + actualGain;
+// ★ Ежедневка «собери пыль» должна считаться от реальной добычи,
+//   а не только от запуска комет (раньше прогресс шёл только от кометы).
+if (actualGain > 0 && typeof trackDaily === 'function') trackDaily('d_dust', actualGain);
 }
 const energyCap = safeGetResourceCap('energy');
 if (S.energy < energyCap) {

@@ -250,7 +250,8 @@ function launchComet(sizePct) {
       'Запущена комета (' + Math.round(sizePct * 100) + '%) · возврат через ' +
       fmtTime(flightMs / 1000), { meta: { systemIdx: S.activeSystemIdx, missionType: 'Комета', flightTime: flightMs, sizePct: Math.round(sizePct * 100), rewardAmount: reward, failChance: Math.round((cfg.cometFailChance || 0) * 100), source: 'launch' } });
   }
-  if (typeof trackDaily === 'function') trackDaily('d_dust', 100000); // Условно
+  // ★ Пыль для ежедневки считается в главном тике (реальная добыча),
+  //   а не фиксом за запуск кометы — иначе цель «100K» и близко не отражала игру.
   if (!S.stats) S.stats = {};
   S.stats.comets = (S.stats.comets || 0) + 1;
   if (typeof checkAchievements === 'function') checkAchievements();

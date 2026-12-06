@@ -215,9 +215,10 @@ function getAllowedOrbitsForType(starType, planetType) {
 
 // ─── ВТОРЖЕНИЯ ───
 const INVASION_CFG = {
-  intervalMin: 2 * 60 * 60 * 1000,  // 2 часа — попытки вторжений чаще, но шанс отбития решает
-  intervalMax: 5 * 60 * 60 * 1000,  // 5 часов
+  intervalMin: 45 * 60 * 1000,   // 45 мин — вторжения идут постоянно, отбитие решает
+  intervalMax: 2 * 60 * 60 * 1000, // 2 часа
   chance: 1.0,                      // попытка всегда; отбитие считает invasionRepelChance()
+  maxActive: 3,                     // больше трёх одновременных эскадр не спавним
 
   shipsBase: 3,   // Базовое число кораблей вторжения
   shipsMax: 5,    // Максимум кораблей
@@ -227,9 +228,50 @@ const INVASION_CFG = {
   // theftMin — сколько минут дохода уносит; debuffPct/debuffHours — штраф к доходу;
   // targets — сколько планет атакуется одновременно; disablePlanets/disableHours — простой.
   tiers: {
-    scout:  { difficulty: 1, weight: 0.55, targets: 1, theftMin: 25, debuffPct: 0.15, debuffHours: 2, disablePlanets: 1, disableHours: 1.5, label: 'Лёгкое (1)', shipsMin: 1, shipsMax: 3, powerMin: 0.6, powerMax: 1.2, shipTypes: ['fighter', 'fighter', 'corvette'] },
-    raid:   { difficulty: 2, weight: 0.30, targets: 2, theftMin: 50, debuffPct: 0.25, debuffHours: 3, disablePlanets: 2, disableHours: 2, label: 'Среднее (2)', shipsMin: 3, shipsMax: 6, powerMin: 0.9, powerMax: 1.8, shipTypes: ['fighter', 'corvette', 'corvette', 'frigate'] },
-    siege:  { difficulty: 3, weight: 0.15, targets: 3, theftMin: 90, debuffPct: 0.35, debuffHours: 5, disablePlanets: 3, disableHours: 3, label: 'Тяжёлое (3)', shipsMin: 5, shipsMax: 9, powerMin: 1.2, powerMax: 2.4, shipTypes: ['corvette', 'frigate', 'frigate', 'dread'] },
+    scout:  { difficulty: 1, weight: 0.40, targets: 1, theftMin: 30, debuffPct: 0.18, debuffHours: 3, disablePlanets: 1, disableHours: 2, label: 'Лёгкое (1)', shipsMin: 1, shipsMax: 3, powerMin: 0.6, powerMax: 1.2, shipTypes: ['fighter', 'fighter', 'corvette'] },
+    raid:   { difficulty: 2, weight: 0.38, targets: 2, theftMin: 55, debuffPct: 0.30, debuffHours: 5, disablePlanets: 2, disableHours: 3, label: 'Среднее (2)', shipsMin: 3, shipsMax: 6, powerMin: 0.9, powerMax: 1.8, shipTypes: ['fighter', 'corvette', 'corvette', 'frigate'] },
+    siege:  { difficulty: 3, weight: 0.22, targets: 3, theftMin: 100, debuffPct: 0.45, debuffHours: 7, disablePlanets: 3, disableHours: 4, label: 'Тяжёлое (3)', shipsMin: 5, shipsMax: 9, powerMin: 1.2, powerMax: 2.4, shipTypes: ['corvette', 'frigate', 'frigate', 'dread'] },
+  },
+  // ★ СИЛА ЭСКАДРЫ РАСТЁТ ВМЕСТЕ С ИМПЕРИЕЙ.
+  //   Раньше эскадру сносил один клик на любой стадии: у кораблей
+  //   фиксированные HP, а у игрока растёт флот и урон. Теперь HP/урон
+  //   врагов умножаются на логарифм размера империи и флота —
+  //   вторжение остаётся угрозой и на 7500 планет.
+  scale: {
+    maxMult: 4.5,
+    planetsMult: 0.60,     // ×(1 + log10(1 + планеты) * 0.60)
+    fleetMult: 0.35,       // ×(1 + log10(1 + металлы флота / 10000) * 0.35)
+    fleetValueDiv: 10000,
+  },
+  // ★ ВТОРЖЕНИЕ УНИЧТОЖАЕТ ПЛАНЕТЫ В МАСШТАБЕ ИМПЕРИИ.
+  //   Раньше урон был привязан к атакованной системе (1–3 планеты):
+  //   на 7500 систем это меньше десяти систем и совершенно не ощущалось.
+  //   Теперь один прорыв стирает ДОЛЮ от всех планет, а за игровые
+  //   сутки суммарно можно потерять 10% (обычно) — до 30% при запустении.
+  //
+  //   Пример на 7500 планет:  лёгкое ~31, среднее ~77, тяжёлое ~153 планеты
+  //   за прорыв; максимум за сутки — 750 / 2250 планет.
+  //   Пример на 7500 систем × 8 планет = 60000: ~241 / ~602 / ~1203 за прорыв;
+  //   максимум за сутки — 6000 / 18000 планет.
+  planetDestroy: {
+    enabled: true,
+    minPlanetsLeft: 2,          // в каждой системе остаётся минимум 2 планеты
+    chanceByDifficulty: { 1: 0.35, 2: 0.60, 3: 0.85 },
+    chancePerNeglectLevel: 0.04,
+    chanceMax: 0.95,
+    // ★ Пол для малых империй: на стадии планет 1–3 планеты — уже потеря.
+    planetsByDifficulty: { 1: 1, 2: 2, 3: 3 },
+    extraPerNeglectLevel: 1,
+    // ★ Доля от ВСЕЙ империи за один прорыв (растёт с запустением).
+    shareByDifficulty: { 1: 0.004, 2: 0.010, 3: 0.020 },
+    sharePerNeglectLevel: 0.004,
+    perBreachCapShare: 0.04,   // один прорыв — не больше 4% империи
+    // ★ Жёсткий потолок за игровые сутки: 10% обычно и до 30% при
+    //   максимальном запустении. Сбрасывается на новом игровом дне.
+    dailyCapShareBase: 0.10,
+    dailyCapSharePerNeglectLevel: 0.04,
+    dailyCapShareMax: 0.30,
+    maxPlanetsPerHit: 5000,    // технический предохранитель
   },
   // ★ Типы кораблей вторжения (как корабли флота). hp/damage — база,
   //   в спавне масштабируются случайной мощностью эскадры и сложностью.

@@ -326,6 +326,10 @@ function invasionOutcomeShort(inv, outcome) {
   if (losses.length) parts.push('украдено: ' + losses.join(', '));
   else parts.push('потерь ресурсов нет');
   if (Number(inv.disabledPlanets) > 0) parts.push('планет в простое: ' + Number(inv.disabledPlanets));
+  if (Number(inv.destroyedPlanets) > 0) {
+    const pct = Number(inv.destroyedShare) > 0 ? ' (' + (Number(inv.destroyedShare) >= 10 ? Math.round(Number(inv.destroyedShare)) : Number(inv.destroyedShare).toFixed(1)) + '% империи)' : '';
+    parts.push('уничтожено планет: ' + Number(inv.destroyedPlanets) + pct + (Number(inv.destroyedSystems) > 0 ? ' в ' + Number(inv.destroyedSystems) + ' сист.' : ''));
+  }
   if (Number(inv.systemsDamaged) > 0) parts.push('повреждено систем: ' + Number(inv.systemsDamaged));
   if (Number(inv.fleetLost) > 0) parts.push('потеряно кораблей флота: ' + Number(inv.fleetLost));
   if (Number(inv.debuffPct) > 0) parts.push('доход −' + Math.round(Number(inv.debuffPct) * 100) + '% на ' + (Math.round((Number(inv.debuffHours) || 0) * 10) / 10) + ' ч');
@@ -353,6 +357,10 @@ function notifyInvasionEnd(inv, outcome, extraLines) {
   const lossParts = invasionLossParts(inv);
   if (lossParts.length) lines.push('💸 Потеряно ресурсов: ' + lossParts.join(', '));
   if (Number(inv.disabledPlanets) > 0) lines.push('🪐 Планет в простое: ' + Number(inv.disabledPlanets));
+  if (Number(inv.destroyedPlanets) > 0) {
+    const pct = Number(inv.destroyedShare) > 0 ? ' (' + (Number(inv.destroyedShare) >= 10 ? Math.round(Number(inv.destroyedShare)) : Number(inv.destroyedShare).toFixed(1)) + '% империи)' : '';
+    lines.push('💀 Уничтожено планет: ' + Number(inv.destroyedPlanets) + pct + (Number(inv.destroyedSystems) > 0 ? ' в ' + Number(inv.destroyedSystems) + ' системах' : ''));
+  }
   if (Number(inv.systemsDamaged) > 0) lines.push('🌐 Повреждено систем: ' + Number(inv.systemsDamaged));
   if (Number(inv.fleetLost) > 0) lines.push('🚀 Потеряно кораблей флота: ' + Number(inv.fleetLost));
   if (Number(inv.debuffPct) > 0) {
