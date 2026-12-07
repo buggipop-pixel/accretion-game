@@ -374,6 +374,7 @@ function notifyInvasionEnd(inv, outcome, extraLines) {
     if (Number(inv.bountyCiv) > 0) b.push('🧬 ' + (Math.round(Number(inv.bountyCiv) * 100) / 100));
     lines.push('🏆 Трофеи за ручное уничтожение: ' + b.join(', '));
   }
+  if (inv.trophyLabel) lines.push('🏆 Трофей за отбитие: ' + inv.trophyLabel);
   if (Array.isArray(extraLines)) for (let i = 0; i < extraLines.length; i++) lines.push(extraLines[i]);
   return notifyEvent('invasion_end', 'Вторжение завершено', lines, { key: 'inv_end:' + inv.id, immediate: true, ignoreCooldown: true });
 }

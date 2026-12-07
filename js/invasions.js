@@ -63,16 +63,28 @@ function applyFleetAutoDefense(inv, dt) {
   const dps = fleetDps();
   if (!(dps > 0) || !Array.isArray(inv.ships)) return 0;
   if (!Array.isArray(inv.fleetShots)) inv.fleetShots = [];
-  const maxHp = Math.max(1, Number(FLEET_CFG.invaderShipHp) || 100);
+  const fallbackHp = Math.max(1, Number(FLEET_CFG.invaderShipHp) || 100);
   inv.fleetDmgAcc = (Number(inv.fleetDmgAcc) || 0) + dps * dt;
   for (let s = 0; s < inv.ships.length && inv.fleetDmgAcc > 0; s++) {
     const ship = inv.ships[s];
     if (ship.destroyed) continue;
-    if (!(Number(ship.hp) > 0)) ship.hp = maxHp;
+    // ★ ФИКС «воскрешения» кораблей: раньше при hp <= 0 HP восстанавливался
+    //   до максимума (для старых сейвов), и уже убитые корабли оживали
+    //   после перезахода/раскрытия системы. Восстанавливаем ТОЛЬКО если
+    //   HP вообще не число (легаси-сейв), а нулевой HP = уничтоженный корабль.
+    const shipMax = Math.max(1, Number(ship.maxHp) || fallbackHp);
+    if (typeof ship.hp !== 'number' || !isFinite(ship.hp)) { ship.hp = shipMax; }
+    if (ship.hp <= 0) { ship.hp = 0; ship.destroyed = true; continue; }
     const hit = Math.min(inv.fleetDmgAcc, ship.hp);
     ship.hp -= hit;
     inv.fleetDmgAcc -= hit;
-    if (ship.hp <= 0) { ship.hp = 0; ship.destroyed = true; destroyed++; }
+    if (ship.hp <= 0) {
+      ship.hp = 0;
+      ship.destroyed = true;
+      destroyed++;
+      // ★ Флот тоже приносит награду за сбитый корабль (доля — bountyIncome.fleetKillShare).
+      if (typeof grantFleetKillReward === 'function') grantFleetKillReward(inv, ship);
+    }
   }
 
   // Визуализация: ~12 трассеров в секунду, пока флот ведёт огонь.
@@ -143,6 +155,42 @@ function invasionThreatScale() {
 }
 window.invasionThreatScale = invasionThreatScale;
 // ─── Создание кораблей ──────────────────────────────────────────
+// ★ Доход игрока в час по ресурсу — база для масштабирования баунти.
+//   Раньше баунти зависело только от силы эскадры (кап ×4.5), поэтому на
+//   большой империи награда за корабль была на порядки меньше его цены.
+function invasionIncomePerHour(kind) {
+  try {
+    if (kind === 'dust' && typeof dustPerSec === 'function') return Math.max(0, Number(dustPerSec()) || 0) * 3600;
+    if (kind === 'metals' && typeof metalsPerSec === 'function') return Math.max(0, Number(metalsPerSec()) || 0) * 3600;
+    if (kind === 'energy' && typeof energyPerSec === 'function') return Math.max(0, Number(energyPerSec()) || 0) * 3600;
+    if (kind === 'civ' && typeof civPerSec === 'function') return Math.max(0, Number(civPerSec()) || 0) * 3600;
+  } catch (e) { /* в тестах экономики может не быть */ }
+  return 0;
+}
+window.invasionIncomePerHour = invasionIncomePerHour;
+
+// ★ Награда за корабль = max(базовое баунти, доля ЧАСОВОГО дохода игрока).
+//   Руководство: INVASION_CFG.bountyIncome.hoursByType / kindMult.
+function invasionBountyAmounts(typeKey, bounty, shipPower, diffScale, threatScale) {
+  const cfg = (INVASION_CFG && INVASION_CFG.bountyIncome) || {};
+  const hoursMap = cfg.hoursByType || {};
+  const kindMult = cfg.kindMult || {};
+  const maxHours = Math.max(0, Number(cfg.maxHours) || 0);
+  const hours = Math.min(maxHours, Math.max(0, Number(hoursMap[typeKey]) || 0));
+  const legacy = Math.max(0, Number(shipPower) || 0) * Math.max(0, Number(diffScale) || 0) * Math.max(1, Number(threatScale) || 1);
+  const out = {};
+  const kinds = ['metals', 'dust', 'energy', 'civ'];
+  for (let i = 0; i < kinds.length; i++) {
+    const kind = kinds[i];
+    const base = (Number(bounty[kind]) || 0) * legacy;
+    const mult = Math.max(0, Number(kindMult[kind]) || 0);
+    const income = invasionIncomePerHour(kind) * hours * mult;
+    out[kind] = Math.max(base, income);
+  }
+  return out;
+}
+window.invasionBountyAmounts = invasionBountyAmounts;
+
 function makeShips(count, opts) {
   opts = opts || {};
   const cfg = INVASION_CFG || {};
@@ -170,7 +218,8 @@ function makeShips(count, opts) {
     const shipPower = fleetPower * (0.75 + Math.random() * 0.5);
     const diffScale = 1 + (difficulty - 1) * 0.25;
     const maxHp = Math.max(1, Math.round((Number(type.hp) || 45) * shipPower * diffScale * threatScale));
-    const bounty = type.bounty || {};
+    const rawBounty = type.bounty || {};
+    const amounts = invasionBountyAmounts(typeKey, rawBounty, shipPower, diffScale, threatScale);
     ships.push({
       type: typeKey,
       name: type.name || typeKey,
@@ -179,10 +228,10 @@ function makeShips(count, opts) {
       power: Math.round(shipPower * 100) / 100,
       damage: Math.max(0, (Number(type.damage) || 2) * shipPower * dmgScale),
       bounty: {
-        metals: Math.round((Number(bounty.metals) || 0) * shipPower * diffScale * threatScale),
-        dust: Math.round((Number(bounty.dust) || 0) * shipPower * diffScale * threatScale),
-        energy: Math.round((Number(bounty.energy) || 0) * shipPower * diffScale * threatScale),
-        civ: (Number(bounty.civ) || 0) * shipPower * diffScale * threatScale,
+        metals: Math.round(amounts.metals),
+        dust: Math.round(amounts.dust),
+        energy: Math.round(amounts.energy),
+        civ: Math.round(amounts.civ * 1000) / 1000,
       },
       angle: (n > 0 ? (i / n) * Math.PI * 2 : 0) + Math.random() * 0.5,
       dist: 1.2 + Math.random() * 0.6,
@@ -298,6 +347,8 @@ function spawnInvasion() {
   const victimNames = [];
   const victimSeeds = [];
   let firstWaveInv = null;
+  let waveShipsTotal = 0;   // ★ все корабли волны, а не только первой цели
+  let waveHpTotal = 0;
 
   for (let t = 0; t < wantTargets; t++) {
     const idx = Math.floor(Math.random() * active.length);
@@ -332,12 +383,18 @@ function spawnInvasion() {
       notified: true,
     };
     S.invasions.push(pinv);
+    waveShipsTotal += rolledP.ships.length;
+    for (let ws = 0; ws < rolledP.ships.length; ws++) waveHpTotal += Math.max(0, Number(rolledP.ships[ws].hp) || 0);
     if (!firstWaveInv) firstWaveInv = pinv;
   }
   if (wantTargets === 0) return;
   // ★ Одно уведомление о старте на всю волну (раньше — по одному на планету).
+  //   ★ Плюс общий счёт кораблей волны: раньше в пуш попадала только
+  //   первая цель, и после открытия системы «внезапно» было больше кораблей.
   if (firstWaveInv && typeof notifyInvasionStart === 'function') {
-    const extra = wantTargets > 1 ? ['🪐 Цели волны: ' + victimNames.join(', ')] : null;
+    const extra = [];
+    if (wantTargets > 1) extra.push('🪐 Цели волны: ' + victimNames.join(', '));
+    extra.push('🛸 Всего кораблей в волне: ' + waveShipsTotal + ' · ' + Math.round(waveHpTotal) + ' HP');
     notifyInvasionStart(firstWaveInv, extra);
   }
 
@@ -518,12 +575,18 @@ function applyLiveRobbery(inv, tier, dt, divisor) {
 // ─── Награда за ручное уничтожение корабля ────────────────────────
 // Игрок, который сам сбивает вражеские корабли, получает ресурсы —
 // это и есть «хороший буст» за активную игру вместо ожидания флота.
-function grantManualKillReward(inv, ship) {
+// ★ Единый расчёт награды за сбитый корабль.
+//   opts.share — доля баунти (флот сбивает за меньшую долю, чем ручной клик);
+//   opts.countKill — засчитывать ли убийство в счётчик игрока.
+function grantKillReward(inv, ship, opts) {
+  opts = opts || {};
+  const share = (opts.share === undefined || opts.share === null) ? 1 : Math.max(0, Number(opts.share) || 0);
+  if (share <= 0) return { metals: 0, dust: 0, energy: 0, civ: 0 };
   const b = (ship && ship.bounty) || {};
   const manual = (INVASION_CFG && INVASION_CFG.manual) || {};
   const mult = Number(manual.rewardMult) || 1;
   const diffMult = (manual.difficultyBonus && manual.difficultyBonus[inv.difficulty]) || 1;
-  const k = mult * diffMult;
+  const k = mult * diffMult * share;
   const metals = Math.round((Number(b.metals) || 0) * k);
   const dust = Math.round((Number(b.dust) || 0) * k);
   const energy = Math.round((Number(b.energy) || 0) * k);
@@ -536,10 +599,23 @@ function grantManualKillReward(inv, ship) {
   inv.bountyDust = (Number(inv.bountyDust) || 0) + dust;
   inv.bountyEnergy = (Number(inv.bountyEnergy) || 0) + energy;
   inv.bountyCiv = (Number(inv.bountyCiv) || 0) + civ;
-  inv.shipsKilledByPlayer = (Number(inv.shipsKilledByPlayer) || 0) + 1;
+  if (opts.countKill !== false) inv.shipsKilledByPlayer = (Number(inv.shipsKilledByPlayer) || 0) + 1;
   return { metals: metals, dust: dust, energy: energy, civ: civ };
 }
+
+// Награда за ручное уничтожение: полный баунти ×difficultyBonus.
+function grantManualKillReward(inv, ship) {
+  return grantKillReward(inv, ship, { share: 1, countKill: true });
+}
 window.grantManualKillReward = grantManualKillReward;
+
+// Награда за корабль, сбитый флотом: доля баунти, без зачёта «ручного» килла.
+function grantFleetKillReward(inv, ship) {
+  const cfg = (INVASION_CFG && INVASION_CFG.bountyIncome) || {};
+  const share = Math.max(0, Math.min(1, Number(cfg.fleetKillShare) || 0));
+  return grantKillReward(inv, ship, { share: share, countKill: false });
+}
+window.grantFleetKillReward = grantFleetKillReward;
 
 // ─── Вражеский огонь по флоту ──────────────────────────────────────
 // Пока эскадра жива, она повреждает корабли игрока. Потерянные корабли
@@ -770,6 +846,50 @@ window.bumpDefenseStreak = bumpDefenseStreak;
 // ★ Единая точка завершения вторжения: и Telegram-пуш, и запись в журнал.
 //   Раньше журнал получал только «атакована система» (invasion_spawn),
 //   а итог — отбито/прорвалось и потери — видел только Telegram.
+// ★ Трофейный контракт за отбитие тяжёлой волны.
+//   Шанс берётся из INVASION_CFG.trophyDrop (по сложности); по умолчанию
+//   для тяжёлой волны — как «безумный» режим обороны (50%).
+function invasionTrophyChance(inv) {
+  const cfg = (INVASION_CFG && INVASION_CFG.trophyDrop) || {};
+  if (cfg.enabled === false) return 0;
+  const diff = Math.max(1, Math.min(3, Number(inv && inv.difficulty) || 1));
+  const raw = (cfg.chanceByDifficulty || {})[diff];
+  let chance = Number(raw);
+  if (!isFinite(chance)) {
+    chance = 0;
+    if (cfg.useInsaneFallback && typeof TROPHY_CFG !== 'undefined') {
+      chance = Number((TROPHY_CFG.dropChanceByMode || {}).insane) || 0;
+    }
+  }
+  return Math.max(0, Math.min(1, chance));
+}
+window.invasionTrophyChance = invasionTrophyChance;
+
+function invasionTrophyLabel(contract) {
+  if (!contract) return '🎫 Трофейный контракт';
+  if (contract.type === 'shield') return '🎫 Щит на ' + contract.value + ' ч';
+  if (contract.type === 'defense_level') return '🎫 Автоборона ур.' + contract.value + ' на 12 ч';
+  if (contract.type === 'system_free') return '🎫 Бесплатное основание системы';
+  if (contract.type === 'system_discount') return '🎫 Скидка ' + Math.round(Number(contract.value) * 100) + '% на систему';
+  if (contract.type === 'defense_discount') return '🎫 Скидка ' + Math.round(Number(contract.value) * 100) + '% на оборону';
+  return '🎫 Трофейный контракт';
+}
+
+function maybeDropInvasionTrophy(inv) {
+  if (!inv || inv.trophyDrop) return null;
+  const chance = invasionTrophyChance(inv);
+  if (!(chance > 0) || Math.random() >= chance) return null;
+  if (typeof generateTrophy !== 'function' || typeof grantTrophy !== 'function') return null;
+  const contract = generateTrophy();
+  if (!contract) return null;
+  inv.trophyDrop = contract;
+  inv.trophyLabel = invasionTrophyLabel(contract);
+  grantTrophy(contract);
+  if (typeof toast === 'function') toast('🏆 Трофей за отбитие', inv.trophyLabel);
+  return contract;
+}
+window.maybeDropInvasionTrophy = maybeDropInvasionTrophy;
+
 function reportInvasionEnd(inv, outcome) {
   if (!inv) return;
   const now = Date.now();
@@ -778,6 +898,8 @@ function reportInvasionEnd(inv, outcome) {
   if (outcome === 'defeated') {
     grantRepelLoot(inv, now);
     bumpDefenseStreak(now);
+    // ★ Тяжёлая волна может выбросить трофейный контракт (как в insane-режиме).
+    maybeDropInvasionTrophy(inv);
   } else if (outcome === 'breached') {
     breakDefenseStreak(now);
     grantLossShield(inv, now);
@@ -806,7 +928,12 @@ function reportInvasionEnd(inv, outcome) {
   if (Number(inv.destroyedPlanets) > 0) meta.planetsDestroyed = Number(inv.destroyedPlanets);
   if (Number(inv.destroyedSystems) > 0) meta.systemsHit = Number(inv.destroyedSystems);
   if (Number(inv.destroyedShare) > 0) meta.destroyedSharePct = Math.round(Number(inv.destroyedShare) * 100) / 100;
-  addEvent('invasion_end', short, { meta: meta });
+  if (inv.trophyDrop) {
+    meta.trophy = inv.trophyDrop.type;
+    meta.trophyRarity = inv.trophyDrop.rarity;
+  }
+  const shortText = inv.trophyDrop ? (short + ' · ' + inv.trophyLabel) : short;
+  addEvent('invasion_end', shortText, { meta: meta });
 }
 
 function tickInvasions(dt) {
@@ -1043,7 +1170,21 @@ function invShipScreenPos(inv, ship, z) {
     };
   }
   if (inv.targetType === 'planet' && inv.planetSeed) {
-    if (S.stage === 'galaxy' || typeof worldToScreen !== 'function' || typeof getPlanetWorldPos !== 'function') return null;
+    if (S.stage === 'galaxy') {
+      // ★ ФИКС: вторжения на планеты больше не «прячутся» в галактике.
+      //   Раньше они не рисовались и не были кликабельны, а при открытии
+      //   системы внезапно появлялись — выглядело как «корабли размножаются».
+      //   Теперь они привязаны к позиции своей системы на карте галактики.
+      if (typeof galaxySystemPos !== 'function') return null;
+      const gPos = galaxySystemPos(Math.max(0, Number(inv.systemIdx) || 0), S.totalSystemsCreated, performance.now() / 1000);
+      if (!gPos || !isFinite(gPos.x) || !isFinite(gPos.y)) return null;
+      const galaxyOrbit = 40;
+      return {
+        x: gPos.x + Math.cos(ship.angle) * galaxyOrbit * ship.dist,
+        y: gPos.y + Math.sin(ship.angle) * galaxyOrbit * ship.dist * 0.5
+      };
+    }
+    if (typeof worldToScreen !== 'function' || typeof getPlanetWorldPos !== 'function') return null;
     const planets = Array.isArray(S.planets) ? S.planets : [];
     let victim = null;
     for (let j = 0; j < planets.length; j++) {
@@ -1373,17 +1514,31 @@ function drawInvasions(ctx, time) {
       continue;
     }
 
-    if (inv.targetType === 'planet' && S.stage === 'galaxy') continue;
-
     if (inv.targetType === 'planet' && inv.planetSeed) {
+      // ★ ФИКС: вторжения на планеты видны и в галактике — рисуются вокруг
+      //   своей системы, а не исчезают до открытия системы (из-за этого
+      //   казалось, что после зума кораблей «стало больше»).
+      let origin = null;
+      let orbitWorld = 0;
+      let project = null;
       let victim = null;
-      for (let j = 0; j < S.planets.length; j++) {
-        if (S.planets[j].seed === inv.planetSeed) { victim = S.planets[j]; break; }
+      if (S.stage === 'galaxy') {
+        if (typeof galaxySystemPos !== 'function') continue;
+        const gPos = galaxySystemPos(Math.max(0, Number(inv.systemIdx) || 0), S.totalSystemsCreated, time);
+        if (!gPos || !isFinite(gPos.x) || !isFinite(gPos.y)) continue;
+        origin = { x: gPos.x, y: gPos.y };
+        orbitWorld = 40;
+        project = function (x, y) { return { x: x, y: y }; };
+      } else {
+        for (let j = 0; j < S.planets.length; j++) {
+          if (S.planets[j].seed === inv.planetSeed) { victim = S.planets[j]; break; }
+        }
+        if (!victim) continue;
+        origin = getPlanetWorldPos(victim, (typeof performance !== 'undefined' && performance.now) ? performance.now() / 1000 : Date.now() / 1000);
+        orbitWorld = victim.diameter * 25;
+        project = worldToScreen;
       }
-      if (!victim) continue;
-
-      const pos = getPlanetWorldPos(victim, performance.now() / 1000);
-      const sp = worldToScreen(pos.x, pos.y);
+      const sp = project(origin.x, origin.y);
       const pulse = 1 + 0.15 * Math.sin(time * 4);
 
       ctx.save(); ctx.globalCompositeOperation = 'lighter';
@@ -1392,22 +1547,21 @@ function drawInvasions(ctx, time) {
       ctx.fillStyle = aura; ctx.beginPath(); ctx.arc(sp.x, sp.y, 45 * zUi * pulse, 0, Math.PI * 2); ctx.fill();
       ctx.restore();
 
-      const shipOrbitWorld = victim.diameter * 25;
       for (let si = 0; si < inv.ships.length; si++) {
         const ship = inv.ships[si];
         if (ship.destroyed) continue;
-        const wx = pos.x + Math.cos(ship.angle) * shipOrbitWorld * ship.dist;
-        const wy = pos.y + Math.sin(ship.angle) * shipOrbitWorld * ship.dist * 0.5;
-        const ssp = worldToScreen(wx, wy);
+        const wx = origin.x + Math.cos(ship.angle) * orbitWorld * ship.dist;
+        const wy = origin.y + Math.sin(ship.angle) * orbitWorld * ship.dist * 0.5;
+        const ssp = project(wx, wy);
         ctx.save(); ctx.translate(ssp.x, ssp.y); ctx.rotate(ship.angle + Math.PI / 2);
         drawInvaderShip(ctx, ship, zShip);
         ctx.restore();
       }
 
       drawFleetShots(ctx, inv, zShip, function (ship) {
-        return worldToScreen(
-          pos.x + Math.cos(ship.angle) * shipOrbitWorld * ship.dist,
-          pos.y + Math.sin(ship.angle) * shipOrbitWorld * ship.dist * 0.5
+        return project(
+          origin.x + Math.cos(ship.angle) * orbitWorld * ship.dist,
+          origin.y + Math.sin(ship.angle) * orbitWorld * ship.dist * 0.5
         );
       });
 
@@ -1416,13 +1570,14 @@ function drawInvasions(ctx, time) {
       const mm = String(Math.floor(remainMs / 60000)).padStart(2, '0'), ss = String(Math.floor((remainMs % 60000) / 1000)).padStart(2, '0');
       const barW = 70 * zUi, barH = 4 * zUi;
       const barX = sp.x - barW / 2, barY = sp.y - Math.max(34, 40 * zUi);
+      const planetLabel = victim ? PLANET_TYPES[victim.type].name : (inv.systemName || inv.planetName || 'Система');
 
       ctx.save();
       ctx.fillStyle = 'rgba(15, 5, 5, 0.85)'; ctx.fillRect(barX - 2, barY - 26 * zUi, barW + 4, 36 * zUi);
       ctx.strokeStyle = 'rgba(255, 60, 60, 0.6)'; ctx.strokeRect(barX - 2, barY - 26 * zUi, barW + 4, 36 * zUi);
       ctx.fillStyle = '#ffd0d0'; ctx.font = 'bold ' + Math.max(9, Math.round(7 * zUi)) + 'px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText('⚔ ' + PLANET_TYPES[victim.type].name, sp.x, barY - 19 * zUi);
-      
+      ctx.fillText('⚔ ' + planetLabel, sp.x, barY - 19 * zUi);
+
       const isDestroying = elapsed >= INVASION_CFG.robberyDuration;
       const phaseLabel = isDestroying ? '💀 УНИЧТОЖЕНИЕ' : '💰 ГРАБЁЖ';
       const phaseColor = isDestroying ? '#ff3030' : '#ff9944';

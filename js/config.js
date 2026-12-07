@@ -238,9 +238,10 @@ const INVASION_CFG = {
   //   врагов умножаются на логарифм размера империи и флота —
   //   вторжение остаётся угрозой и на 7500 планет.
   scale: {
-    maxMult: 4.5,
-    planetsMult: 0.60,     // ×(1 + log10(1 + планеты) * 0.60)
-    fleetMult: 0.35,       // ×(1 + log10(1 + металлы флота / 10000) * 0.35)
+    maxMult: 2.6,          // ★ ПОТОЛОК силы эскадры снижен с 4.5: раньше HP врагов
+                           //   росли линейно, а урон флота — нет, поэтому бой затягивался.
+    planetsMult: 0.50,     // ×(1 + log10(1 + планеты) * 0.50)
+    fleetMult: 0.28,       // ×(1 + log10(1 + металлы флота / 10000) * 0.28)
     fleetValueDiv: 10000,
   },
   // ★ ВТОРЖЕНИЕ УНИЧТОЖАЕТ ПЛАНЕТЫ В МАСШТАБЕ ИМПЕРИИ.
@@ -276,24 +277,42 @@ const INVASION_CFG = {
   // ★ Типы кораблей вторжения (как корабли флота). hp/damage — база,
   //   в спавне масштабируются случайной мощностью эскадры и сложностью.
   shipTypes: {
-    fighter:  { name: 'Истребитель', hp: 45,  damage: 2,  speed: 1.10, size: 0.80, color: '#ff6b6b', bounty: { metals: 25,  dust: 800,   energy: 300,  civ: 0.01 } },
-    corvette: { name: 'Корвет',     hp: 90,  damage: 4,  speed: 0.90, size: 1.00, color: '#ff9944', bounty: { metals: 70,  dust: 2200,  energy: 900,  civ: 0.03 } },
-    frigate:  { name: 'Фрегат',     hp: 160, damage: 7,  speed: 0.70, size: 1.25, color: '#ff4fd8', bounty: { metals: 180, dust: 6000,  energy: 2500, civ: 0.08 } },
-    dread:    { name: 'Дредноут',   hp: 320, damage: 12, speed: 0.50, size: 1.60, color: '#b23bff', bounty: { metals: 450, dust: 16000, energy: 7000, civ: 0.20 } },
+    fighter:  { name: 'Истребитель', hp: 38,  damage: 1.4, speed: 1.10, size: 0.80, color: '#ff6b6b', bounty: { metals: 25,  dust: 800,   energy: 300,  civ: 0.01 } },
+    corvette: { name: 'Корвет',     hp: 75,  damage: 2.6, speed: 0.90, size: 1.00, color: '#ff9944', bounty: { metals: 70,  dust: 2200,  energy: 900,  civ: 0.03 } },
+    frigate:  { name: 'Фрегат',     hp: 135, damage: 4.8, speed: 0.70, size: 1.25, color: '#ff4fd8', bounty: { metals: 180, dust: 6000,  energy: 2500, civ: 0.08 } },
+    dread:    { name: 'Дредноут',   hp: 270, damage: 8.5, speed: 0.50, size: 1.60, color: '#b23bff', bounty: { metals: 450, dust: 16000, energy: 7000, civ: 0.20 } },
   },
   // ★ Ручное уничтожение вторжения: урон клика и бонусные ресурсы.
   manual: {
-    clickDamageBase: 22,
-    clickDamagePerDefenseLevel: 14,
+    clickDamageBase: 34,
+    clickDamagePerDefenseLevel: 18,
     clickDamagePerFleetDps: 0.35,
-    clickDamageMax: 260,
+    clickDamageMax: 320,
     rewardMult: 1.0,
     difficultyBonus: { 1: 1.0, 2: 1.6, 3: 2.4 },
     messageCooldownMs: 2500,
   },
+  // ★ НАГРАДА ЗА УБИТЫЙ КОРАБЛЬ МАСШТАБИРУЕТСЯ ОТ ЭКОНОМИКИ.
+  //   Раньше баунти росло только от силы эскадры (кап ×4.5), поэтому на
+  //   большой империи 50K пыли не окупали даже доли дредноута за 30M.
+  //   Теперь берётся максимум из базового баунти и доли ЧАСОВОГО дохода.
+  bountyIncome: {
+    hoursByType: { fighter: 0.015, corvette: 0.04, frigate: 0.09, dread: 0.22 },
+    kindMult: { dust: 1, metals: 0.8, energy: 0.6, civ: 0.10 },
+    maxHours: 2.0,           // предохранитель на один корабль
+    fleetKillShare: 0.5,     // флот сбивает корабль и приносит 50% баунти
+  },
+  // ★ ТРОФЕИ ЗА ОТБИТИЕ ТЯЖЁЛЫХ ВОЛН.
+  //   Тяжёлое вторжение (difficulty 3) даёт шанс трофейного контракта
+  //   как в «безумном» режиме обороны (TROPHY_CFG.dropChanceByMode.insane = 50%).
+  //   Лёгкие/средние волны трофеев не дают.
+  trophyDrop: {
+    chanceByDifficulty: { 1: 0, 2: 0, 3: 0.50 },
+    useInsaneFallback: true,   // если для сложности нет числа — берём шанс insane
+  },
   // ★ Вражеский огонь по флоту: пока эскадра жива, она повреждает корабли игрока.
   enemyFire: {
-    perShipDamagePerSec: 0.9,
+    perShipDamagePerSec: 0.35,
     capDamagePerSec: 12,
     notifyShipLoss: true,
   },
@@ -740,8 +759,11 @@ const FLEET_CFG = {
   // ★ В Верфи остался только дредноут: перехватчик и крейсер почти не
   //   покупались и только размывали выбор. Игрок сразу берёт боевой корабль
   //   по цене двух часов металлодобычи.
+  //   ★ РЕБАЛАНС: дредноут бьёт больнее (35 DPS) и живёт дольше (420 HP).
+  //   Раньше 16 DPS не успевали пробивать HP вторжения, а 200 HP
+  //   сносились вражеским огнём за 6–10 секунд.
   ships: {
-    dreadnought: { name: 'Дредноут',    costMetals: 8000, costEnergy: 16000, costCiv: 80, damage: 40, fireRate: 0.4, hp: 200 },
+    dreadnought: { name: 'Дредноут',    costMetals: 8000, costEnergy: 16000, costCiv: 80, damage: 70, fireRate: 0.5, hp: 420 },
   },
   // ★ Старые сейвы содержали перехватчики и крейсеры. При загрузке их
   //   стоимость в металлах пересчитывается в дредноуты — покупки не сгорают.
@@ -752,7 +774,8 @@ const FLEET_CFG = {
   //   совместимости старого сейва/тестов, но больше не блокирует флот.
   alwaysActive: true,
   activationDefenseLevel: 0,
-  // HP одного корабля вторжения (автооборона флотом тратит урон в HP).
+  // HP одного корабля вторжения — ТОЛЬКО фолбэк для старых сейвов,
+  // где у корабля нет maxHp. Реальный максимум берётся из ship.maxHp.
   invaderShipHp: 100,
   // ★ Визуал флагмана и перелёты к атакованной цели.
   flagshipBaseRadius: 10,
