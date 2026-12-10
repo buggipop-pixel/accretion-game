@@ -2919,9 +2919,22 @@ function checkTimedNotifications() {
 let last = performance.now();
 let lastSave = 0;
 let shopHintShown = false;
+// ★ Состояние досчёта отсутствия живёт в ГЛАВНОМ ЦИКЛЕ и обработчиках
+//   visible/focus, а не внутри start(). Раньше эти let были объявлены
+//   внутри start(), поэтому loop не видел их и каждый кадр бросал
+//   ReferenceError: _awaySyncPending is not defined (лишние исключения
+//   на телефоне + lastTick не обновлялся).
+let _awayCatchUpBusy = false;
+let _awaySyncPending = false;
+let _awayAnchorTick = 0;
+let _awayReturnAt = 0;
 function loop(now) {
 try {
-loopFrame(now);
+// ★ Доходы пересчитываются не чаще ~3 раз в секунду: обход 7500 планет
+//   стоит ~0.7 мс, а цифры меняются плавно. Один кэш на несколько кадров
+//   убирает повторные сканы из дохода, капа, магазина систем и HUD.
+if (typeof withLoopRateCache === 'function') withLoopRateCache(function () { loopFrame(now); }, 350);
+else loopFrame(now);
 // ★ Heartbeat офлайн-времени: пока цикл жив, время «идёт».
 //   Сохранение и автосейв не двигают lastTick, иначе ночь терялась бы.
 // ★ Пока живой тик за отсутствие в полёте, lastTick не двигаем:
@@ -3012,7 +3025,9 @@ if (typeof updateEventVisuals === 'function') updateEventVisuals(dt, time);
 checkStorageNotifications();
 checkTimedNotifications();
 // Магазин систем — подсказка
-if (S.stage === 'galaxy' && typeof systemShopCosts === 'function') {
+if (S.stage === 'galaxy' && typeof systemShopCosts === 'function' &&
+    (!window.__shopHintAt || now - window.__shopHintAt > 1000)) {
+window.__shopHintAt = now;
 const shopCostObj = systemShopCosts();
 const shopCost = shopCostObj ? shopCostObj.dust : Infinity;
 if (S.dust >= shopCost) {
@@ -3353,10 +3368,6 @@ function showOfflineReport(offline) {
 }
 window.showOfflineReport = showOfflineReport;
 
-let _awayCatchUpBusy = false;
-let _awaySyncPending = false;   // живой тик сервера в полёте
-let _awayAnchorTick = 0;        // S.lastTick на момент ухода
-let _awayReturnAt = 0;          // момент возврата (граница локального досчёта)
 // ★ Досчитывает пропущенное время при возврате в открытую вкладку,
 //   пробуждении ПК или сворачивании Telegram. Вызывается из loopFrame
 //   и из событий visible/focus/pageshow.

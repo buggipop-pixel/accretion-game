@@ -142,9 +142,51 @@ function isPlanetProducing(p, now) {
   return true;
 }
 window.isPlanetProducing = isPlanetProducing;
+// ★ Кэш доходов в пределах одного синхронного тика (кадр игры / updateUI).
+//   На империи в 7500 планет каждый расчёт дохода — полный обход всех систем
+//   (~0.6 мс). Раньше цикл звал dustPerSec/metalsPerSec/energyPerSec/civPerSec
+//   по несколько раз за кадр, а updateUI — ещё 10–15 раз: телефон тратил
+//   больше половины кадра на пересчёт одних и тех же чисел.
+//   withRateCache() включает кэш только внутри переданной функции и всегда
+//   снимает его (в т.ч. при исключении), поэтому обычные вызовы и тесты
+//   продолжают видеть свежие значения.
+let _rateCache = null;
+function withRateCache(fn) {
+  const prev = _rateCache;
+  _rateCache = Object.create(null);
+  try { return fn(); } finally { _rateCache = prev; }
+}
+function cachedRate(name, compute) {
+  if (!_rateCache) return compute();
+  if (!(name in _rateCache)) _rateCache[name] = compute();
+  return _rateCache[name];
+}
+window.withRateCache = withRateCache;
+function hasRateCache() { return !!_rateCache; }
+window.hasRateCache = hasRateCache;
+
+// ★ Кэш на несколько кадров (для игрового цикла): доходы меняются медленно,
+//   а обход 7500 планет стоит ~0.7 мс. Пересчитываем не чаще ~3 раз в секунду,
+//   а не 60–165. Тесты и обычные вызовы (без withLoopRateCache) видят свежие
+//   значения, поэтому поведение вне цикла не меняется.
+let _loopRateCache = null;
+function withLoopRateCache(fn, ttlMs) {
+  const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  const ttl = (Number(ttlMs) > 0) ? Number(ttlMs) : 350;
+  if (!_loopRateCache || now - _loopRateCache.at > ttl) {
+    _loopRateCache = { at: now, values: Object.create(null) };
+  }
+  const prev = _rateCache;
+  _rateCache = _loopRateCache.values;
+  try { return fn(); } finally { _rateCache = prev; }
+}
+window.withLoopRateCache = withLoopRateCache;
 
 // ─── Доход от планет ВСЕХ систем игрока ─────────────────────────
 function planetRate() {
+  return cachedRate('planet', planetRateImpl);
+}
+function planetRateImpl() {
   let sum = 0;
   const now = Date.now();
   forEachOwnedSystem(function(idx, planets, starType, systemType, incomeBonus, primeData, damaged) {
@@ -188,6 +230,9 @@ window.boosterIncomeMult = boosterIncomeMult;
 
 // ─── Металлы (доход в секунду от лава-планет ВСЕХ систем) ───────
 function metalsPerSec() {
+  return cachedRate('metals', metalsPerSecImpl);
+}
+function metalsPerSecImpl() {
   let sum = 0;
   let hasLava = false;
   const now = Date.now();
@@ -218,6 +263,9 @@ function metalsPerSec() {
 
 // ─── Доход в секунду (Абсолютная защита от NaN) ───
 function dustPerSec() {
+  return cachedRate('dust', dustPerSecImpl);
+}
+function dustPerSecImpl() {
   const st = STAGES[S.stage];
   if (!st) return 0;
   if (S.stage === 'cloud' || S.stage === 'condense' || S.stage === 'protostar') return 0;
@@ -538,6 +586,9 @@ window.civPlanetCount = civPlanetCount;
 
 // ─── Рост цивилизации (по ВСЕМ системам) ────────────────────────
 function civPerSec() {
+  return cachedRate('civ', civPerSecImpl);
+}
+function civPerSecImpl() {
   const techMult = 1 + ((S.techLevels?.cyber || 0) * 0.20);
   const now = Date.now();
   let total = 0;
@@ -576,6 +627,9 @@ function civPerSec() {
 
 // ─── Доход энергии (по ВСЕМ системам) ───────────────────────────
 function energyPerSec() {
+  return cachedRate('energy', energyPerSecImpl);
+}
+function energyPerSecImpl() {
   const c = civPlanetCount();
 
   if (c === 0) return 0;

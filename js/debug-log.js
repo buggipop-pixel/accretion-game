@@ -22,8 +22,11 @@
 
   const LOG_KEY = 'accretion_debug_log_v1';
   const PREV_KEY = 'accretion_debug_log_prev_v1';
-  const MAX_CHARS = 300 * 1024;
-  const SESSION_MAX_LINES = 4000;
+  // ★ На телефоне два лога по 300 КБ отнимали ~0.6 млн символов у квоты
+  //   localStorage — при огромной галактике этого хватало, чтобы запись
+  //   сейва не проходила. 96 КБ на сессию достаточно для диагностики.
+  const MAX_CHARS = 96 * 1024;
+  const SESSION_MAX_LINES = 2000;
 
   const buf = [];
   let dirty = false;

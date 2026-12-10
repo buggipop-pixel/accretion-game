@@ -353,6 +353,14 @@ function updateActiveMissionsUI() {
 }
 
 function updateUI() {
+  // ★ Внутри кадра уже есть общий кэш доходов (withLoopRateCache) —
+  //   переиспользуем его. Снаружи (кнопки/модалки) создаём свой, чтобы
+  //   не пересчитывать доход 10–15 раз за одно обновление HUD.
+  if (typeof hasRateCache === 'function' && hasRateCache()) return updateUIImpl();
+  if (typeof withRateCache === 'function') return withRateCache(updateUIImpl);
+  return updateUIImpl();
+}
+function updateUIImpl() {
   const ids = ['dustVal', 'energyVal', 'civVal', 'systemsVal'];
   for (let i = 0; i < ids.length; i++) {
     const el = document.getElementById(ids[i]);
