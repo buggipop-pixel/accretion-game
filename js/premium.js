@@ -574,6 +574,7 @@ async function buyIncomeBooster() {
       if (r && r.authoritative && r.data) {
         S.metalAmount = Number(r.data.metalAmount) || 0;
         S.boosters = Object.assign({}, S.boosters || {}, { incomeUntil: Number(r.incomeUntil) || 0 });
+        if (typeof noteBoosterGrant === 'function') noteBoosterGrant('purchase', PREMIUM_CFG.booster.hours);
         S.boosterDay = todayIdx;
         if (typeof saveGame === 'function') saveGame();
         if (typeof updateUI === 'function') updateUI();
@@ -604,6 +605,7 @@ async function buyIncomeBooster() {
   S.metalAmount -= cost;
   if (!S.boosters) S.boosters = {};
   S.boosters.incomeUntil = Math.max(S.boosters.incomeUntil || 0, Date.now()) + PREMIUM_CFG.booster.hours * 3600 * 1000;
+  if (typeof noteBoosterGrant === 'function') noteBoosterGrant('purchase_local', PREMIUM_CFG.booster.hours);
   S.boosterDay = todayIdx;
   toast('🚀 Бустер активирован', 'Доход ×' + PREMIUM_CFG.booster.incomeMult + ' на ' + PREMIUM_CFG.booster.hours + ' ч');
   saveGame(); updateUI(); openPremiumShop();

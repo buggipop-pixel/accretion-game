@@ -198,8 +198,8 @@ function assert(name, cond, extra) {
     s.stats.invasionsDefeated === 9 && s.stats.clicks === 100 &&
     s.stats.comets === 3 && s.stats.expeditions === 4 &&
     s.stats.planets === 5 && s.stats.dailyClaims === 6);
-  assert('Достижения: 2 открыто, 3 разблокировано',
-    s.achievements.count === 2 && s.achievements.unlocked === 3 &&
+  assert('Достижения: 5 уникальных (2 старых + 3 в unlockedAch)',
+    s.achievements.count === 5 && s.achievements.unlocked === 3 &&
     s.achievements.primeParts === 4 && s.achievements.primeCrafts === 1);
   assert('Флаги: античит, журнал, день награды, настройки',
     s.flags.anticheatFlags === 2 && s.flags.eventLogUnread === 5 &&

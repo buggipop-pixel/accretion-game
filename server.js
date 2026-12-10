@@ -39,6 +39,10 @@ import {
   createFraudAlert, mergeFraudAlerts, alertsFromRecord, summarizeFraudAlerts,
   describeGain, gainEvidence, formatAmount, formatWindow, FRAUD_UNITS,
 } from './lib/fraud-alerts.js';
+import {
+  sanitizeBoosterJournal, classifyBoosterClaim,
+} from './lib/booster-provenance.js';
+import { parseStarBalance } from './lib/stars-balance.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import TelegramBot from 'node-telegram-bot-api';
@@ -865,6 +869,21 @@ async function recordFraudAlerts(userId, alerts) {
   }
 }
 
+// ★ Журнал серверных выдач бустера: кто, когда и на сколько поднял право.
+// Нужен админке, чтобы отличить покупку/игровую награду от подмены сейва.
+const BOOSTER_LEDGER_LIMIT = 30;
+async function appendBoosterLedger(userId, entry) {
+  const key = `booster_ledger:${userId}`;
+  try {
+    const prev = parseRedisJson(await redisGet(key));
+    const list = Array.isArray(prev) ? prev : [];
+    list.unshift(Object.assign({ at: Date.now() }, entry || {}));
+    await redisSet(key, JSON.stringify(list.slice(0, BOOSTER_LEDGER_LIMIT)));
+  } catch (e) {
+    console.warn(`[booster-ledger] user=${userId} не записан:`, e.message);
+  }
+}
+
 // ─── Количественные оповещения: цифры вместо «что-то не сошлось» ──
 const RATE_KEY_BY_FIELD = {
   dust: 'dust', dustTotal: 'dust',
@@ -1423,35 +1442,56 @@ app.post('/api/save', async (req, res) => {
       try {
         const boosterRight = Number(await redisGet(`entitlement:booster:${user.id}`)) || 0;
         const before = Number(safeSave.boosters && safeSave.boosters.incomeUntil) || 0;
+        const journal = sanitizeBoosterJournal(safeSave.boosters && safeSave.boosters.journal);
+        // ★ Сначала решаем, ОТКУДА взялся срок: игровая награда (ежедневка),
+        //   которую сервер не успел учесть, или подмена сейва. От этого
+        //   зависит severity и текст для админки.
+        const verdict = classifyBoosterClaim({
+          clientUntil: before,
+          entitlementUntil: boosterRight,
+          now: Date.now(),
+          journal: journal,
+        });
         safeSave = clampBooster(safeSave, boosterRight);
         const after = Number(safeSave.boosters && safeSave.boosters.incomeUntil) || 0;
         if (after < before) {
-          console.warn(`[save] user=${user.id} обрезан бустер: ${before} → ${after}`);
-          const allowedUntil = Math.max(0, boosterRight);
-          const excessMs = Math.max(0, before - allowedUntil);
-          const beforeSpan = Math.max(0, before - Date.now());
-          const allowedSpan = Math.max(0, allowedUntil - Date.now());
-          const ratio = allowedSpan > 0 ? Math.round((beforeSpan / allowedSpan) * 100) / 100 : null;
-          await recordFraudAlerts(user.id, [createFraudAlert({
-            code: 'booster_forged',
-            severity: 'high',
-            title: '⚡ Бустер дольше оплаченного права',
-            reason: `boosters.incomeUntil = ${new Date(before).toISOString()} — на ` +
-              `${formatWindow(excessMs)} дольше серверного права (${new Date(allowedUntil).toISOString()}). ` +
-              `Осталось по сейву ${formatWindow(beforeSpan)}, а оплачено максимум ` +
-              `${allowedSpan > 0 ? formatWindow(allowedSpan) : '0 с'}` +
-              `${ratio != null ? ' (в ' + ratio + '× дольше)' : ''}.`,
-            method: 'Бустер в сейве дольше серверного права. Легально: одна покупка бустера за металлы ' +
-              '(сервер ставит метку сам). Возможные способы: правка boosters.incomeUntil, повторная покупка/выдача.',
-            fields: [{ field: 'boosters.incomeUntil', label: 'бустер', client: before, maxValue: allowedUntil }],
-            evidence: {
-              field: 'boosters.incomeUntil', label: 'бустер', unit: '',
-              before: before, after: after, allowedUntil: allowedUntil,
-              delta: excessMs, windowMs: excessMs, ratio: ratio, serverRight: boosterRight,
-              expectedPerHour: null, actualGain: null,
-              note: 'Срок бустера не может превышать серверное право.',
-            },
-          })]);
+          console.warn(`[save] user=${user.id} обрезан бустер: ${before} → ${after}` +
+            ` (источник по журналу: ${verdict.sourceLabel || 'нет'})`);
+          // ★ Если разрыв ≤ 1 ч и есть свежая запись журнала — это гонка
+          //   клейма и автосейва. Право всё равно режет clamp, но алерт не пишем:
+          //   иначе каждая ежедневка даёт ложный medium. След остаётся в ledger.
+          const QUIET_ADOPT_MS = 60 * 60 * 1000;
+          const quiet = verdict.explained && verdict.excessMs <= QUIET_ADOPT_MS;
+          if (quiet) {
+            await appendBoosterLedger(user.id, {
+              src: 'unbacked_client', until: before, prevUntil: boosterRight,
+              via: 'save', journalSource: verdict.source,
+            });
+          } else if (verdict.flagged) {
+            await recordFraudAlerts(user.id, [createFraudAlert({
+              code: verdict.code,
+              severity: verdict.severity,
+              title: verdict.code === 'booster_unbacked_grant'
+                ? '⚡ Бустер из игровой награды не подтверждён сервером'
+                : '⚡ Бустер дольше оплаченного права',
+              reason: verdict.reason,
+              method: verdict.method,
+              fields: [{ field: 'boosters.incomeUntil', label: 'бустер', client: before, maxValue: verdict.allowedUntil }],
+              evidence: {
+                field: 'boosters.incomeUntil', label: 'бустер', unit: '',
+                before: before, after: after,
+                allowedUntil: verdict.allowedUntil,
+                delta: verdict.excessMs, windowMs: verdict.excessMs,
+                serverRight: boosterRight,
+                clientSource: verdict.source,
+                clientSourceLabel: verdict.sourceLabel,
+                clientJournalHours: verdict.pendingHours,
+                clientJournal: journal.slice(-5),
+                expectedPerHour: null, actualGain: null,
+                note: verdict.note,
+              },
+            })]);
+          }
         }
       } catch (e) {
         console.warn('[save] проверка бустера не удалась:', e.message);
@@ -1622,7 +1662,32 @@ app.post('/api/save', async (req, res) => {
           dust: Math.max(0, wallet.dust - beforeAudit.dust),
           energy: Math.max(0, wallet.energy - beforeAudit.energy),
           civ: Math.max(0, wallet.civLevel - beforeAudit.civLevel),
+          metals: Math.max(0, wallet.metalAmount - beforeAudit.metalAmount),
         }, {});
+        // ★ Срез последнего аудита для админки: что клиент прислал, что было
+        //   в кошельке и какой допуск (награды + копилка) сервер разрешил.
+        wallet.lastAudit = {
+          at: now,
+          windowMs: Math.max(0, now - (Number(existing && existing.saved_at) || now - 60000)),
+          allowance: {
+            dust: Math.max(0, Number(allowance.dust) || 0),
+            energy: Math.max(0, Number(allowance.energy) || 0),
+            civ: Math.max(0, Number(allowance.civ) || 0),
+            metals: Math.max(0, Number(allowance.metals) || 0),
+          },
+          bank: {
+            dust: Math.max(0, Number(bank.dust) || 0),
+            energy: Math.max(0, Number(bank.energy) || 0),
+            civ: Math.max(0, Number(bank.civ) || 0),
+            metals: Math.max(0, Number(bank.metals) || 0),
+          },
+          findings: audit.findings.map(function(f) {
+            return {
+              code: f.code, field: f.field, client: f.client, wallet: f.wallet,
+              extra: Math.max(0, Number(f.extra) || 0),
+            };
+          }),
+        };
         walletToWrite = wallet;
 
         if (alerts.length) await recordFraudAlerts(user.id, alerts);
@@ -1999,6 +2064,7 @@ app.post('/api/reward', async (req, res) => {
       wallet.dust = Math.min(info.caps.dust, wallet.dust + credit.dust);
       wallet.energy = Math.min(info.caps.energy, wallet.energy + credit.energy);
       wallet.civLevel = Math.min(info.caps.civ, wallet.civLevel + credit.civ);
+      wallet.metalAmount = Math.min(info.caps.metals, wallet.metalAmount + credit.metals);
       wallet.dustTotal += credit.dust;
       spendRewardBank(wallet, credit, maxExtra);
     }
@@ -2012,9 +2078,10 @@ app.post('/api/reward', async (req, res) => {
         dust: { label: 'пыль', unit: '✦' },
         energy: { label: 'энергия', unit: '⚡' },
         civ: { label: 'цивилизация', unit: 'ур.' },
+        metals: { label: 'металлы', unit: '⚙' },
       };
       const over = [];
-      for (const field of ['dust', 'energy', 'civ']) {
+      for (const field of ['dust', 'energy', 'civ', 'metals']) {
         const asked = Math.max(0, Number(reported[field]) || 0);
         const got = Math.max(0, Number(credit[field]) || 0);
         const limit = Math.max(0, Number(budget[field]) || 0);
@@ -2155,6 +2222,10 @@ app.post('/api/buy-booster', async (req, res) => {
     // иначе при конфликте металлы списывались бы без покупки.
     await writeWallet(user.id, wallet);
     await redisSet(entKey, String(incomeUntil));
+    await appendBoosterLedger(user.id, {
+      src: 'purchase', hours: cfg.hours, prevUntil: prevUntil,
+      until: incomeUntil, via: 'server',
+    });
     await redisCommand('SET', dayKey, '1', 'EX', '172800');
 
     res.json({
@@ -2164,6 +2235,72 @@ app.post('/api/buy-booster', async (req, res) => {
     });
   } catch (e) {
     console.error('[buy-booster]', e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// ─── 3б. Игровая выдача бустера ─────────────────────────────────
+// Ежедневки/миссии выдают бустер на клиенте. Раньше сервер об этом не
+// знал и считал такую метку подделкой. Теперь клиент сообщает источник
+// и часы, а право и журнал пишет сервер. Дневной лимит не даёт нафармить
+// бустер повторными вызовами одного источника.
+const BOOSTER_GRANT_SOURCES = {
+  daily: { maxHours: 1, budgetHours: 2 },
+  daily_reward: { maxHours: 2, budgetHours: 2 },
+  mission: { maxHours: 4, budgetHours: 6 },
+  event: { maxHours: 2, budgetHours: 4 },
+  achievement: { maxHours: 2, budgetHours: 2 },
+};
+
+app.post('/api/booster-grant', async (req, res) => {
+  try {
+    const { initData, source, hours } = req.body || {};
+    const user = validateInitData(initData);
+    if (!user) return res.status(401).json({ error: 'Invalid initData' });
+    if (await isResetPending(user.id)) return accountResetResponse(res);
+    if (!SERVER_AUTHORITATIVE) {
+      return res.json({ ok: true, authoritative: false });
+    }
+
+    const src = String(source || '').trim().toLowerCase();
+    const rule = BOOSTER_GRANT_SOURCES[src];
+    if (!rule) return res.status(400).json({ error: 'Unknown grant source' });
+    const grantHours = Number(hours) || 0;
+    if (!(grantHours > 0) || grantHours > rule.maxHours) {
+      return res.status(400).json({ error: 'Bad grant hours', maxHours: rule.maxHours });
+    }
+
+    const now = Date.now();
+    if (await bumpCounter(`bgrant_q:${user.id}:${Math.floor(now / 3600000)}`, 3600) > 40) {
+      return res.status(429).json({ error: 'Too frequent' });
+    }
+
+    const day = serverDayIndex(now);
+    const dayKey = `bgrant_h:${user.id}:${day}:${src}`;
+    const spent = Number(await redisGet(dayKey)) || 0;
+    if (spent + grantHours > rule.budgetHours + 0.001) {
+      return res.status(409).json({
+        error: 'Daily grant limit', limitHours: rule.budgetHours, spentHours: spent,
+      });
+    }
+
+    const entKey = `entitlement:booster:${user.id}`;
+    const prevUntil = Number(await redisGet(entKey)) || 0;
+    const incomeUntil = nextBoosterUntil(prevUntil, now, Math.round(grantHours * 3600 * 1000));
+
+    await redisSet(entKey, String(incomeUntil));
+    await redisCommand('SET', dayKey, String(Math.round((spent + grantHours) * 100) / 100), 'EX', 3 * 86400);
+    await appendBoosterLedger(user.id, {
+      src: src, hours: grantHours, prevUntil: prevUntil,
+      until: incomeUntil, via: 'client', day: day,
+    });
+
+    res.json({
+      ok: true, authoritative: true,
+      source: src, hours: grantHours, incomeUntil: incomeUntil,
+    });
+  } catch (e) {
+    console.error('[booster-grant]', e);
     res.status(500).json({ error: e.message });
   }
 });
@@ -2412,6 +2549,11 @@ async function syncAdminEntitlement(userId, data, field) {
     if (plan.until > 0) {
       const prev = Number(await redisGet(key)) || 0;
       await redisSet(key, String(Math.max(prev, plan.until)));
+      if (plan.type === 'booster') {
+        await appendBoosterLedger(userId, {
+          src: 'admin', until: plan.until, prevUntil: prev, via: 'admin',
+        });
+      }
     } else {
       await redisDel(key);
     }
@@ -2654,9 +2796,15 @@ app.get('/admin/api/stars', adminGuard, async (req, res) => {
       throw new Error(txJson.description || 'getStarTransactions failed');
     }
 
+    // ★ getMyStarBalance возвращает StarAmount {amount, nanostar_amount},
+    //   а не {balance}: из-за этого баланс в админке всегда был 0.
+    const starBalance = parseStarBalance(balJson.result);
     res.json({
       ok: true,
-      balance: Number(balJson.result && balJson.result.balance) || 0,
+      balance: starBalance.amount,
+      balanceNanos: starBalance.nanostarAmount,
+      balanceTotal: starBalance.total,
+      balanceDisplay: starBalance.display,
       transactions: ((txJson.result && txJson.result.transactions) || []).map(function(t) {
         return Object.assign({}, t, { productName: starsProductName(t) });
       }),

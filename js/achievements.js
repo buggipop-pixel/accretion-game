@@ -24,6 +24,41 @@ const PRIME_PART_TOTAL = 10;
 const PRIME_PART_PER_SYSTEM = 5;
 const PRIME_MAX_CRAFTS = 2;
 
+// ★ Журнал выдач бустера. Сервер по нему отличает игровую награду
+//   (ежедневка) от подмены сейва и показывает источник в админке.
+const BOOSTER_JOURNAL_MAX = 20;
+function noteBoosterGrant(source, hours) {
+  if (!S.boosters) S.boosters = { incomeUntil: 0 };
+  const list = Array.isArray(S.boosters.journal) ? S.boosters.journal : [];
+  list.push({
+    src: String(source || 'unknown'),
+    at: Date.now(),
+    hours: Math.max(0, Number(hours) || 0),
+  });
+  S.boosters.journal = list.slice(-BOOSTER_JOURNAL_MAX);
+  return S.boosters.journal;
+}
+if (typeof window !== 'undefined') window.noteBoosterGrant = noteBoosterGrant;
+
+// ★ В режиме серверного кошелька игровая награда должна попасть в
+//   серверное право, иначе следующий /api/save обрежет её как подделку.
+function syncBoosterGrantToServer(source, hours) {
+  if (typeof window === 'undefined' || !window.__serverWallet) return;
+  if (typeof premiumApiPost !== 'function' || typeof getPremiumInitData !== 'function') return;
+  let initData = null;
+  try { initData = getPremiumInitData(); } catch (e) { initData = null; }
+  if (!initData) return;
+  premiumApiPost('/api/booster-grant', { initData: initData, source: source, hours: hours })
+    .then(function(r) {
+      if (!r || !r.incomeUntil) return;
+      if (!S.boosters) S.boosters = { incomeUntil: 0 };
+      S.boosters.incomeUntil = Math.max(Number(S.boosters.incomeUntil) || 0, Number(r.incomeUntil) || 0);
+      if (typeof saveGame === 'function') saveGame();
+    })
+    .catch(function() { /* офлайн — награда останется локальной */ });
+}
+if (typeof window !== 'undefined') window.syncBoosterGrantToServer = syncBoosterGrantToServer;
+
 // ★ Старые сейвы: достижения уже были открыты, но куски за них не
 //   начислялись (пул кусков появился позже). Восстанавливаем прогресс:
 //   заработано = открытые достижения, потрачено = собранные системы.
@@ -221,6 +256,8 @@ function grantDailyQuestReward(q) {
     if (!S.boosters) S.boosters = { incomeUntil: 0 };
     const base = Math.max(now, Number(S.boosters.incomeUntil) || 0);
     S.boosters.incomeUntil = base + hours * 3600 * 1000;
+    noteBoosterGrant('daily', hours);
+    syncBoosterGrantToServer('daily', hours);
     const mult = (typeof PREMIUM_CFG !== 'undefined' && PREMIUM_CFG.booster && Number(PREMIUM_CFG.booster.incomeMult)) || 2;
     return '⚡ Бустер дохода ×' + mult + ' на ' + hours + ' ч';
   }

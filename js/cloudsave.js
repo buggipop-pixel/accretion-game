@@ -498,6 +498,13 @@ function backupLocalSave() {
     const prev = localStorage.getItem(getSaveKey());
     if (!prev) return;
 
+    // ★ Огромный сейв не дублируем в бэкап: на телефоне две копии по ~1–2 млн
+    //   символов съедают квоту localStorage, и основные сохранения перестают
+    //   проходить. Прогресс защищён первичным сейвом и облаком.
+    if (prev.length > 900000) {
+      try { localStorage.removeItem(CLOUD_BACKUP_KEY); } catch (e) { /* ignore */ }
+      return;
+    }
     const existing = localStorage.getItem(CLOUD_BACKUP_KEY);
     // ★ Не затираем хороший бэкап более слабым сейвом: иначе после
     // нескольких запусков единственная копия старого прогресса исчезнет.
@@ -1633,10 +1640,12 @@ function writeRewardBaseline(pending) {
     const dust = (Number(S && S.dust) || 0) - Math.max(0, Number(p.dust) || 0);
     const energy = (Number(S && S.energy) || 0) - Math.max(0, Number(p.energy) || 0);
     const civ = (Number(S && S.civLevel) || 0) - Math.max(0, Number(p.civ) || 0);
+    const metals = (Number(S && S.metalAmount) || 0) - Math.max(0, Number(p.metals) || 0);
     localStorage.setItem(REWARD_BASELINE_KEY, JSON.stringify({
       dust: Math.max(0, dust),
       energy: Math.max(0, energy),
       civ: Math.max(0, civ),
+      metals: Math.max(0, metals),
       at: Date.now(),
     }));
   } catch (e) { /* ignore */ }
@@ -1655,26 +1664,31 @@ async function reportRewards() {
 
   const base = readRewardBaseline();
   if (!base || !base.at) { writeRewardBaseline(); return null; }
+  // ★ Старая точка отчёта без металлов: сбрасываем базовую линию, иначе
+  //   первый же отчёт пришлёт весь накопленный металл как «награду».
+  if (!Number.isFinite(Number(base.metals))) { writeRewardBaseline(); return null; }
 
   const now = Date.now();
   const seconds = Math.min(3600, Math.max(0, (now - Number(base.at)) / 1000));
   if (seconds < 1) return null;
 
-  const passive = { dust: 0, energy: 0, civ: 0 };
+  const passive = { dust: 0, energy: 0, civ: 0, metals: 0 };
   try {
     if (typeof dustPerSec === 'function') passive.dust = dustPerSec() * seconds;
     if (typeof energyPerSec === 'function') passive.energy = energyPerSec() * seconds;
     if (typeof civPerSec === 'function') passive.civ = civPerSec() * seconds;
+    if (typeof metalsPerSec === 'function') passive.metals = metalsPerSec() * seconds;
   } catch (e) { /* ignore */ }
 
   const report = {
     dust: Math.max(0, (Number(S.dust) || 0) - (Number(base.dust) || 0) - passive.dust),
     energy: Math.max(0, (Number(S.energy) || 0) - (Number(base.energy) || 0) - passive.energy),
     civ: Math.max(0, (Number(S.civLevel) || 0) - (Number(base.civ) || 0) - passive.civ),
+    metals: Math.max(0, (Number(S.metalAmount) || 0) - (Number(base.metals) || 0) - passive.metals),
     seconds: Math.round(seconds),
   };
 
-  if (!(report.dust > 0 || report.energy > 0 || report.civ > 0)) {
+  if (!(report.dust > 0 || report.energy > 0 || report.civ > 0 || report.metals > 0)) {
     writeRewardBaseline();
     return null;
   }
@@ -1687,6 +1701,7 @@ async function reportRewards() {
       dust: Math.max(0, report.dust - (Number(credited && credited.dust) || 0)),
       energy: Math.max(0, report.energy - (Number(credited && credited.energy) || 0)),
       civ: Math.max(0, report.civ - (Number(credited && credited.civ) || 0)),
+      metals: Math.max(0, report.metals - (Number(credited && credited.metals) || 0)),
     });
     return r;
   } catch (e) {

@@ -244,7 +244,7 @@ function makeDevice(server, opts) {
     const dev = makeDevice(server, { initialSave: { stage: 'system', lastTick: 111, dust: 0, dustTotal: 0 } });
 
     dev.localStorage.setItem(BASELINE_KEY, JSON.stringify({
-      dust: 0, energy: 0, civ: 0, at: Date.now() - 60000,
+      dust: 0, energy: 0, civ: 0, metals: 0, at: Date.now() - 60000,
     }));
     dev.S.dust = 1000; // награда босса «dustHours» пришла разом
 
@@ -262,7 +262,7 @@ function makeDevice(server, opts) {
     server.rewardCredit = { dust: 900, energy: 0, civ: 0 };
     dev.S.dust = 1000;
     dev.localStorage.setItem(BASELINE_KEY, JSON.stringify({
-      dust: 100, energy: 0, civ: 0, at: Date.now() - 60000,
+      dust: 100, energy: 0, civ: 0, metals: 0, at: Date.now() - 60000,
     }));
     const second = await dev.context.window.reportRewards();
     assert('Остаток дослан вторым отчётом',

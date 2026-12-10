@@ -273,6 +273,7 @@
       </div>
       <div class="note">Баланс бота</div>
       <div class="balance" id="starsBalance">—</div>
+      <div class="note" style="margin-bottom:8px;">Баланс берётся из getMyStarBalance (amount + nanostar_amount). Вывод и трата звёзд в Telegram — не раньше 21 дня после поступления и от 1000 ⭐, поэтому баланс может отличаться от суммы продаж.</div>
       <div class="note" style="margin-bottom:8px;">Последние 50 транзакций</div>
       <div style="overflow:auto;">
         <table id="starsTable">
@@ -546,6 +547,9 @@
       if (typeof ev.ratio === 'number') add('Во сколько раз больше', esc(String(ev.ratio)) + '×');
       if (ev.windowMs) add('Окно', alertWindowText(ev.windowMs));
       if (ev.legacy) add('Старая запись', 'числа не сохранялись');
+      if (ev.clientSourceLabel || ev.clientSource) add('Источник у клиента', ev.clientSourceLabel || ev.clientSource);
+      if (typeof ev.clientJournalHours === 'number' && ev.clientJournalHours > 0) add('Выдано по журналу', ev.clientJournalHours + ' ч');
+      if (ev.note) add('Вывод', ev.note);
       return lines;
     }
 
@@ -571,7 +575,10 @@
         const evidence = renderAlertEvidence(a.evidence);
         const fields = Array.isArray(a.fields) && a.fields.length
           ? '<div class="note"><b>Поля:</b> ' + esc(a.fields.map(function(f) {
-              return (f.label || f.field) + ': ' + fmt(num(f.client)) + ' (кошелёк ' + fmt(num(f.wallet)) + ')';
+              return (f.label || f.field) + ': ' + fmt(num(f.client)) +
+                (f.wallet != null
+                  ? ' (кошелёк ' + fmt(num(f.wallet)) + ')'
+                  : (f.maxValue != null ? ' (допустимо до ' + fmt(num(f.maxValue)) + ')' : ''));
             }).join(' · ')) + '</div>'
           : '';
         return '<div class="card" style="margin-bottom:10px;">'
@@ -1030,7 +1037,7 @@
           + kv('Форма галактики', esc(GALAXY_FORMS[d.galaxyForm] || d.galaxyForm || '—'))
           + kv('Систем создано за всё время', esc(num(d.totalSystemsCreated, 1)))
           + kv('Прайм-объектов', esc(x.primes.length))
-          + kv('Достижения', esc((Array.isArray(d.achievements) ? d.achievements.length : 0)) + ' / ' + esc(Object.keys(d.unlockedAch || {}).length) + ' откр.')
+          + kv('Достижения', esc(Object.keys(d.unlockedAch || {}).length) + ' откр.')
           + kv('Части Прайма', esc(num(d.primeParts)) + ' · собрано: ' + esc(num(d.primeCrafts)))
           + '</div>'
           + '<div class="card"><h3>Сервер</h3>'
@@ -1058,6 +1065,32 @@
         const levels = d.storageLevels || {};
         const progress = d.storageProgress || {};
         const wallet = cur.wallet || {};
+
+        // ★ Последний аудит ресурсов с сервера: что клиент прислал, сколько было
+        //   в кошельке и какой допуск (награды + копилка) разрешил сервер.
+        const audit = wallet.lastAudit || null;
+        const auditFieldMap = [
+          ['dust', 'Пыль', 'dust'],
+          ['energy', 'Энергия', 'energy'],
+          ['metalAmount', 'Металлы', 'metals'],
+          ['civLevel', 'Цивилизация', 'civ'],
+        ];
+        const auditRows = !audit ? '' : auditFieldMap.map(function(item) {
+          const client = num(d[item[0]]);
+          const server = num(wallet[item[0]]);
+          const allow = num(audit.allowance && audit.allowance[item[2]]);
+          const bank = num(audit.bank && audit.bank[item[2]]);
+          const finding = (Array.isArray(audit.findings) ? audit.findings : []).filter(function(f) {
+            return f.field === item[0];
+          })[0];
+          return '<tr>'
+            + '<td>' + esc(item[1]) + '</td>'
+            + '<td class="mono">' + esc(fmt(client)) + '</td>'
+            + '<td class="mono">' + esc(fmt(server)) + '</td>'
+            + '<td class="mono">' + esc(fmt(allow)) + ' + ' + esc(fmt(bank)) + '</td>'
+            + '<td>' + (finding ? esc(finding.code) : '<span class="dim">ок</span>') + '</td>'
+            + '</tr>';
+        }).join('');
 
         let storageRows = '';
         ['dust', 'energy', 'civ'].forEach(function(res) {
@@ -1102,6 +1135,12 @@
             }).join('')
           + '</div><p class="note" style="margin:10px 0 0;">Купленные корабли работают всегда, отдельной активации нет.</p></div>'
 
+          + (audit
+            ? '<div class="card"><h3>Аудит ресурсов (последний сейв)</h3>'
+              + '<p class="note">Проверка ' + esc(fmtDate(audit.at)) + ', окно ' + esc(fmtDur(num(audit.windowMs))) + '. Допуск = базовая доля лимита + копилка наград; если клиент выше — пишется алерт (баланс не откатывается).</p>'
+              + '<table><thead><tr><th>Ресурс</th><th>Клиент</th><th>Кошелёк</th><th>Допуск + копилка</th><th>Вердикт</th></tr></thead>'
+              + '<tbody>' + auditRows + '</tbody></table></div>'
+            : '<div class="card"><h3>Аудит ресурсов</h3><p class="note">Срез появится после первого сохранения в режиме серверного кошелька.</p></div>')
           + '<div class="card"><h3>Бюджет возможностей (сервер)</h3>'
           + '<div class="grid c2">'
           + inputField('capBudget', 'type="number" min="0" step="1" id="walletCapBudget"', num(wallet.capBudget), 'покрывает добавленные планеты/системы')
@@ -1470,8 +1509,14 @@
         const daily = d.dailyReward || {};
         const stats = d.stats || {};
         const anticheat = d.anticheat || {};
-        const achCount = Array.isArray(d.achievements) ? d.achievements.length : 0;
         const unlocked = Object.keys(d.unlockedAch || {}).length;
+        // ★ Получено = объединение старого массива и unlockedAch (игра пишет только map).
+        const achIds = new Set(Object.keys(d.unlockedAch || {}));
+        (Array.isArray(d.achievements) ? d.achievements : []).forEach(function(a) {
+          const id = typeof a === 'string' ? a : (a && (a.id || a.name));
+          if (id) achIds.add(String(id));
+        });
+        const achCount = achIds.size;
 
         return ''
           + '<div class="grid c2">'
@@ -1521,8 +1566,8 @@
 
           + '<div class="grid c2">'
           + '<div class="card"><h3>Достижения</h3>'
-          + kv('Получено', esc(achCount))
-          + kv('Открыто (unlockedAch)', esc(unlocked))
+          + kv('Открыто всего', esc(achCount))
+          + kv('Текущих записей (unlockedAch)', esc(unlocked))
           + kv('Части Прайма', esc(num(d.primeParts)) + ' · собрано: ' + esc(num(d.primeCrafts)))
           + '<div class="inline-actions"><button class="btn-danger btn-sm" data-act="ach-clear">Очистить достижения</button></div>'
           + '</div>'
@@ -2185,7 +2230,7 @@
         const res = await call('/admin/api/stars');
         const json = await readJson(res);
         if (!res.ok || !json.ok) throw new Error(json.error || ('HTTP ' + res.status));
-        balanceEl.textContent = '⭐ ' + fmt(json.balance);
+        balanceEl.textContent = '⭐ ' + (json.balanceDisplay != null ? json.balanceDisplay : fmt(json.balance));
         const txs = Array.isArray(json.transactions) ? json.transactions : [];
         if (txs.length === 0) {
           tbody.innerHTML = '<tr><td colspan="4" class="empty">Транзакций пока нет</td></tr>';
