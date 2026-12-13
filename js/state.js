@@ -406,7 +406,9 @@ function switchToSystem(idx) {
   // ★ Пока формируется РОДНАЯ система, другие системы не открываем: все
   //   квесты и цели привязаны к родной, даже если игрок уже получил Прайм.
   const FORMATION_STAGES = { cloud: 1, condense: 1, protostar: 1, firstPlanet: 1 };
-  if (idx !== 0 && FORMATION_STAGES[S.stage]) {
+  // Во время Вспышки стадия на миг возвращается к 'cloud' — не мешаем престижу.
+  const prestigeAnim = !!(window.__prestigeInProgress || (S.vis && S.vis.prestigeAnim));
+  if (idx !== 0 && !prestigeAnim && FORMATION_STAGES[S.stage]) {
     if (typeof toast === 'function') {
       toast('Сначала родная система', 'Квесты идут в родной системе — переключение откроется на фазе «Система»');
     }
