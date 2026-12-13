@@ -12,7 +12,7 @@
   <!-- Telegram WebApp SDK: обязательно ДО остальных скриптов, иначе window.Telegram отсутствует -->
  <script src="https://cdn.jsdelivr.net/npm/@twa-dev/sdk@8.0.2/dist/telegram-web-apps.js"
          onerror="this.onerror=null;this.src='https://unpkg.com/@twa-dev/sdk@8.0.2/dist/telegram-web-apps.js'"></script>
-  <link rel="stylesheet" href="style.css?v=20261213f">
+  <link rel="stylesheet" href="style.css?v=20261213g">
 </head>
 <body>
   <div id="app">
@@ -279,10 +279,10 @@
 
   <!-- Модалка диагностических логов -->
   <div class="modal" id="debugLogModal">
-    <div class="modal-card" style="max-height: 86vh; display: flex; flex-direction: column;">
+    <div class="modal-card" style="display: flex; flex-direction: column;">
       <div class="modal-title">📄 Логи игры</div>
       <div class="modal-sub">Последние ошибки и сетевые запросы. На телефоне жмите «Поделиться» — откроется системное меню и .txt можно отправить в чат.</div>
-      <textarea id="debugLogText" readonly style="flex: 1; min-height: 45vh; width: 100%; box-sizing: border-box; background: rgba(10,6,24,0.92); color: #cfe; border: 1px solid #8b5cf6; border-radius: 10px; padding: 10px; font-size: 11px; font-family: monospace; white-space: pre; resize: none;"></textarea>
+      <textarea id="debugLogText" readonly style="flex: 1; min-height: 30vh; width: 100%; box-sizing: border-box; background: rgba(10,6,24,0.92); color: #cfe; border: 1px solid #8b5cf6; border-radius: 10px; padding: 10px; font-size: 11px; font-family: monospace; white-space: pre; resize: none;"></textarea>
       <div style="display:flex; gap:8px; margin-top:10px;">
         <button class="pour-btn" style="flex:1;" onclick="shareGameLog()">📤 Поделиться .txt</button>
         <button class="pour-btn" style="flex:1;" onclick="downloadGameLog()">💾 Скачать</button>
@@ -344,12 +344,12 @@
   <script src="js/shop.js?v=20261112a"></script>
   <script src="js/audio.js?v=20261120b"></script>
   <script src="js/anticheat.js?v=20261115a"></script>
-  <script src="js/prime.js?v=20261108e"></script>
+  <script src="js/prime.js?v=20261213g"></script>
   <script src="js/view3d.js?v=20261108d"></script>
-  <script src="js/ui.js?v=20261213f"></script>
+  <script src="js/ui.js?v=20261213g"></script>
   <script src="js/tutorial.js?v=20261213a"></script>
-  <script src="js/premium.js?v=20261213f"></script>
-  <script src="js/cloudsave.js?v=20261213f"></script> <!-- версия обязательна: иначе WebView держит старый API-адрес -->
+  <script src="js/premium.js?v=20261213g"></script>
+  <script src="js/cloudsave.js?v=20261213g"></script> <!-- версия обязательна: иначе WebView держит старый API-адрес -->
   <script src="js/eventlog.js?v=20261109a"></script>
   <script src="js/achievements.js?v=20261210c"></script>
   <script src="js/event-visuals.js?v=20261115a"></script>
@@ -371,5 +371,6 @@
   <div id="tutorialOverlay" style="display: none;"></div>
 </body>
 </html>
+
 
 

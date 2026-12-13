@@ -10,7 +10,7 @@ function getPremiumInitData() {
   return (tg && tg.initData) ? tg.initData : '';
 }
 
-async function premiumApiPost(path, payload) {
+async function premiumApiPost(path, payload, timeoutMs) {
   const opts = {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -18,9 +18,23 @@ async function premiumApiPost(path, payload) {
   };
   // ★ Тот же failover, что и у облачных сейвов: если *.workers.dev блокируется
   // у игрока, покупка/клейм должны уйти на запасной адрес.
-  const res = (typeof window.cloudFetch === 'function')
-    ? await window.cloudFetch(path, opts)
-    : await fetch(API_BASE + path, opts);
+  let req = (typeof window.cloudFetch === 'function')
+    ? window.cloudFetch(path, opts)
+    : fetch(API_BASE + path, opts);
+  // ★ Жёсткий таймаут для создания счёта: когда прокси отдаёт 502/429,
+  // cloudFetch может перебирать адреса десятки секунд — кнопка «умирает».
+  if (timeoutMs > 0) {
+    req.catch(function () { /* поздний reject не должен всплывать */ });
+    req = Promise.race([req, new Promise(function (_, reject) {
+      setTimeout(function () {
+        const err = new Error('timeout');
+        err.status = 0;
+        err.timeout = true;
+        reject(err);
+      }, timeoutMs);
+    })]);
+  }
+  const res = await req;
   let data = null;
   try { data = await res.json(); } catch (e) { data = null; }
   if (!res.ok) {
@@ -33,12 +47,34 @@ async function premiumApiPost(path, payload) {
   return data;
 }
 
+// ★ Кнопка на время сетевого запроса: игрок сразу видит, что клик принят,
+//   даже если сервер отвечает медленно (сейчас прокси часто 502/429).
+function beginPurchase(ev, label) {
+  const btn = ev && ev.currentTarget;
+  if (!btn) return null;
+  if (btn.dataset && btn.dataset.buyBusy === '1') return null;
+  if (btn.dataset) {
+    btn.dataset.buyBusy = '1';
+    btn.dataset.buyLabel = btn.textContent;
+  }
+  btn.disabled = true;
+  btn.textContent = label || '⏳ Подождите…';
+  return btn;
+}
+function endPurchase(btn) {
+  if (!btn || !btn.dataset) return;
+  btn.dataset.buyBusy = '';
+  btn.disabled = false;
+  if (btn.dataset.buyLabel) btn.textContent = btn.dataset.buyLabel;
+}
+
 // Запрос реальной ссылки на оплату у сервера (bot.createInvoiceLink)
 async function getInvoiceLink(product) {
   const initData = getPremiumInitData();
   if (!initData) return null;
   try {
-    const r = await premiumApiPost('/api/create-invoice', { initData: initData, product: product });
+    // ★ 8 секунд: дольше держать кнопку в «загрузке» бессмысленно.
+    const r = await premiumApiPost('/api/create-invoice', { initData: initData, product: product }, 8000);
     return (r && r.invoiceLink) ? r.invoiceLink : null;
   } catch (e) {
     console.warn('[premium] create-invoice failed:', e.message);
@@ -104,7 +140,7 @@ function openPremiumShop() {
         <span>Гарантированный Прайм-объект</span>
       </div>
       <button class="stars-btn" style="margin-top:8px; background:linear-gradient(135deg,#ffcc00,#ff9900); color:#000;" 
-        onclick="buyPrimeChest()">
+        onclick="buyPrimeChest(event)">
         ⭐ Открыть за ${CHEST_CFG.costStars} Stars
       </button>
     </div>
@@ -127,10 +163,10 @@ function openPremiumShop() {
       </div>
       <div class="modal-sub" style="margin-top:4px;color:#8b7fd4;">1 покупка в день за металл · цена = 0.5 часа добычи</div>
       <button class="pour-btn" style="width:100%;margin-top:8px;"
-        onclick="buyIncomeBooster()" ${boughtBoosterToday ? 'disabled' : ((S.metalAmount || 0) >= boosterCost ? '' : 'disabled')}>
+        onclick="buyIncomeBooster(event)" ${boughtBoosterToday ? 'disabled' : ((S.metalAmount || 0) >= boosterCost ? '' : 'disabled')}>
         ${boughtBoosterToday ? 'Куплено сегодня' : ((S.metalAmount || 0) >= boosterCost ? 'Купить за ' + fmt(boosterCost) + ' ⚙' : 'Нужно ' + fmt(boosterCost) + ' ⚙')}
       </button>
-      <button class="stars-btn" style="margin-top:8px; background:linear-gradient(135deg,#ffcc00,#ff9900); color:#000;" onclick="buyBoosterWithStars()">
+      <button class="stars-btn" style="margin-top:8px; background:linear-gradient(135deg,#ffcc00,#ff9900); color:#000;" onclick="buyBoosterWithStars(event)">
         ⭐ Ещё один за 75 Stars
       </button>
     </div>
@@ -141,7 +177,7 @@ function openPremiumShop() {
         <span>100% защита от вторжений и негативных событий</span>
       </div>
       <div class="modal-sub" style="margin-top:6px;color:#8b7fd4;">Альтернатива обороне: не требует уровней и флота.</div>
-      <button class="stars-btn" style="margin-top:8px; background:linear-gradient(135deg,#ffb347,#ffcc00); color:#1a0f35;" onclick="buyPremiumShield()">
+      <button class="stars-btn" style="margin-top:8px; background:linear-gradient(135deg,#ffb347,#ffcc00); color:#1a0f35;" onclick="buyPremiumShield(event)">
         ⭐ Купить за ${CHEST_CFG.shieldStars} Stars
       </button>
     </div>
@@ -211,18 +247,21 @@ function generatePerfectPrimeSystem(primeData) {
 
 // ─── СУНДУКИ И РУЛЕТКА ──────────────────────────────────────────
 // ─── СУНДУКИ ────────────────────────────────────────────────────
-async function buyPrimeChest() {
+async function buyPrimeChest(ev) {
   const tg = window.Telegram && window.Telegram.WebApp;
   
   // Если мы в Телеграме и у нас есть метод openInvoice
   if (tg && typeof tg.openInvoice === 'function') {
+    const btn = beginPurchase(ev, '⏳ Создаю счёт…');
     const invoiceLink = await getInvoiceLink('chest');
     if (!invoiceLink) {
-      toast('Ошибка оплаты', 'Не удалось создать счёт. Попробуйте позже');
+      endPurchase(btn);
+      toast('Магазин недоступен', 'Сервер оплаты не отвечает. Попробуйте позже');
       return;
     }
     
     tg.openInvoice(invoiceLink, function(status) {
+      endPurchase(btn);
       if (status === 'paid') {
         toast('✅ Оплата прошла', 'Сундук открывается...');
         // ★ Награду выбирает сервер; локального fallback больше нет — он был дырой.
@@ -257,17 +296,20 @@ async function buyPrimeChest() {
 }
 
 // ─── ПРЕМИУМ ЩИТ ────────────────────────────────────────────────
-async function buyPremiumShield() {
+async function buyPremiumShield(ev) {
   const tg = window.Telegram && window.Telegram.WebApp;
   
   if (tg && typeof tg.openInvoice === 'function') {
+    const btn = beginPurchase(ev, '⏳ Создаю счёт…');
     const invoiceLink = await getInvoiceLink('shield');
     if (!invoiceLink) {
-      toast('Ошибка оплаты', 'Не удалось создать счёт. Попробуйте позже');
+      endPurchase(btn);
+      toast('Магазин недоступен', 'Сервер оплаты не отвечает. Попробуйте позже');
       return;
     }
     
     tg.openInvoice(invoiceLink, function(status) {
+      endPurchase(btn);
       if (status === 'paid') {
         // ★ Награду выдаёт сервер: без подтверждённого права щит не включаем.
         claimPurchase('shield').then(function(r) {
@@ -481,6 +523,16 @@ function showChestResult(prime, opts) {
       checkGalaxyMergeThresholds(prevTotalSystems, S.totalSystemsCreated);
     }
     if (typeof bumpSystemCostFloor === 'function') bumpSystemCostFloor();
+  }
+
+  // ★ Сразу схлопываем дубли Прайм-объектов: раньше это делалось только
+  //   при загрузке или Вспышке, и одинаковые "Пульсары"/"Линзы" копились
+  //   в сейве и в админке (сундук с дублем создавал ещё одну систему).
+  if (typeof mergeDuplicatePrimesInSave === 'function') {
+    try {
+      const collapsed = mergeDuplicatePrimesInSave(S);
+      if (collapsed > 0) console.log('[prime] схлопнуто дублей Прайма:', collapsed);
+    } catch (e) { console.warn('[prime] merge failed:', e && e.message); }
   }
 
   saveGame();
@@ -704,20 +756,28 @@ function boosterPriceMetals() {
 }
 window.boosterPriceMetals = boosterPriceMetals;
 
-async function buyIncomeBooster() {
+async function buyIncomeBooster(ev) {
   const cost = boosterPriceMetals();
   const todayIdx = (typeof serverDayIndex === 'function') ? serverDayIndex() : Math.floor(Date.now() / 86400000);
   if (Number(S.boosterDay) === todayIdx) {
     if (typeof toast === 'function') toast('Бустер уже куплен сегодня', 'Завтра будет доступен снова или купите за Stars');
     return;
   }
-  if ((S.metalAmount || 0) < cost) return;
+  if ((S.metalAmount || 0) < cost) {
+    // ★ Раньше здесь был тихий return — кнопка казалась «мёртвой».
+    if (typeof toast === 'function') {
+      toast('Не хватает металлов', 'Нужно ' + fmt(cost) + ' ⚙, есть ' + fmt(S.metalAmount || 0) + ' ⚙');
+    }
+    return;
+  }
+  const btn = beginPurchase(ev, '⏳ Покупаю…');
 
   // ★ В режиме серверного кошелька покупку оформляет сервер:
   // металлы списываются из облачного сейва, метку бустера ставит он же.
   if (window.__serverWallet) {
     const initData = (typeof getPremiumInitData === 'function') ? getPremiumInitData() : null;
     if (!initData) {
+      endPurchase(btn);
       if (typeof toast === 'function') toast('Нет связи', 'Покупка доступна только из Telegram');
       return;
     }
@@ -739,33 +799,42 @@ async function buyIncomeBooster() {
         if (typeof toast === 'function') {
           toast('🚀 Бустер активирован', 'Доход ×' + PREMIUM_CFG.booster.incomeMult + ' на ' + PREMIUM_CFG.booster.hours + ' ч');
         }
+        endPurchase(btn);
         openPremiumShop();
         return;
       }
       if (r && r.error === 'Not enough metals') {
+        endPurchase(btn);
         if (typeof toast === 'function') toast('Недостаточно металлов', '');
         return;
       }
       if (!r || r.authoritative !== false) {
+        endPurchase(btn);
         if (typeof toast === 'function') toast('Ошибка покупки', (r && r.error) || 'Попробуйте позже');
         return;
       }
       // authoritative === false — сервер не в режиме кошелька, ниже локальная покупка
     } catch (e) {
       console.warn('[premium] buy-booster failed:', e.message);
+      endPurchase(btn);
       if (typeof toast === 'function') toast('Нет связи', 'Покупка недоступна офлайн');
       return;
     }
   }
 
   // Локальная покупка (флаг выключен)
-  if ((S.metalAmount || 0) < cost) return;
+  if ((S.metalAmount || 0) < cost) {
+    endPurchase(btn);
+    if (typeof toast === 'function') toast('Не хватает металлов', 'Нужно ' + fmt(cost) + ' ⚙');
+    return;
+  }
   S.metalAmount -= cost;
   if (!S.boosters) S.boosters = {};
   S.boosters.incomeUntil = Math.max(S.boosters.incomeUntil || 0, Date.now()) + PREMIUM_CFG.booster.hours * 3600 * 1000;
   if (typeof noteBoosterGrant === 'function') noteBoosterGrant('purchase_local', PREMIUM_CFG.booster.hours);
   S.boosterDay = todayIdx;
   toast('🚀 Бустер активирован', 'Доход ×' + PREMIUM_CFG.booster.incomeMult + ' на ' + PREMIUM_CFG.booster.hours + ' ч');
+  endPurchase(btn);
   saveGame(); updateUI(); openPremiumShop();
 }
 window.openPremiumShop = openPremiumShop;
@@ -774,18 +843,21 @@ window.buyPremiumShield = buyPremiumShield;
 window.buyIncomeBooster = buyIncomeBooster;
 
 // ★ Дополнительный бустер за Stars (сверх дневного лимита).
-async function buyBoosterWithStars() {
+async function buyBoosterWithStars(ev) {
   const tg = window.Telegram && window.Telegram.WebApp;
   if (!tg || typeof tg.openInvoice !== 'function') {
     if (typeof toast === 'function') toast('Покупки только в Telegram', 'Открой игру через Telegram');
     return;
   }
+  const btn = beginPurchase(ev, '⏳ Создаю счёт…');
   const invoiceLink = await getInvoiceLink('booster');
   if (!invoiceLink) {
-    if (typeof toast === 'function') toast('Ошибка оплаты', 'Не удалось создать счёт. Попробуйте позже');
+    endPurchase(btn);
+    if (typeof toast === 'function') toast('Магазин недоступен', 'Сервер оплаты не отвечает. Попробуйте позже');
     return;
   }
   tg.openInvoice(invoiceLink, function(status) {
+    endPurchase(btn);
     if (status !== 'paid') {
       if (status === 'cancelled' && typeof toast === 'function') toast('Оплата отменена', '');
       return;
@@ -882,7 +954,7 @@ function openMetalVault() {
     <div class="row-stat"><span>🚀 Бустер дохода (×${PREMIUM_CFG.booster.incomeMult})</span><span>${boostActive ? 'Активен ' + left(boostUntil) : (boughtToday ? 'куплен сегодня' : 'не активен')}</span></div>
     <div class="row-stat" style="font-size:11px;opacity:0.85;"><span>Цена: ${f(boostCost)} ⚙</span><span>≈ ${priceHours} ч добычи</span></div>
     <div class="modal-sub" style="margin-top:4px;color:#8b7fd4;">Ускоряет все доходы на ${PREMIUM_CFG.booster.hours} ч. Одна покупка за металлы в день.</div>
-    <button class="pour-btn" style="width:100%;margin-top:8px;" onclick="buyIncomeBooster()" ${canBuyBoost ? '' : 'disabled'}>${boostLabel}</button>
+    <button class="pour-btn" style="width:100%;margin-top:8px;" onclick="buyIncomeBooster(event)" ${canBuyBoost ? '' : 'disabled'}>${boostLabel}</button>
   </div>`;
 
   // ─── Активная оборона ───

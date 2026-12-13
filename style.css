@@ -292,15 +292,24 @@ html, body {
 }
 
 /* Модалки */
+/* ★ Модалки — fixed-слой на весь экран. Zoom применяем ТОЛЬКО к карточке
+   (см. правило ниже): zoom на самом fixed-слое растягивает inset:0 в scale
+   раз, из-за чего карточка вместе с кнопкой «Закрыть» уезжает за экран.
+   Слой заодно скроллится — даже если карточка не влезла, кнопки достижимы. */
 .modal {
   position: fixed;
   inset: 0;
   background: rgba(2, 1, 10, 0.9);
   z-index: 30;
   display: none;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
   padding: 16px;
+  padding-top: max(16px, env(safe-area-inset-top));
+  padding-bottom: max(16px, env(safe-area-inset-bottom));
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   backdrop-filter: blur(10px);
 }
 .modal.show { display: flex; animation: modalIn 0.35s ease; }
@@ -313,9 +322,14 @@ html, body {
   border: 1px solid rgba(139, 127, 212, 0.35);
   border-radius: 20px;
   padding: 20px;
-  max-width: 460px;
-  width: 100%;
-  max-height: 88vh;
+  /* ★ zoom на карточке: размеры компенсируем на --ui-scale, иначе при
+     scale > 1 карточка выше экрана и «Закрыть» не нажать. */
+  zoom: var(--ui-scale);
+  width: calc((100vw - 32px) / var(--ui-scale));
+  max-width: calc(460px / var(--ui-scale));
+  max-height: calc((100vh - 32px) / var(--ui-scale));
+  max-height: calc((100dvh - 32px) / var(--ui-scale));
+  margin: auto;              /* центр при недоборе, скролл при переполнении */
   overflow-y: auto;
   touch-action: pan-y;   /* внутри модалки прокрутка разрешена */
   box-shadow: 0 30px 100px rgba(107, 77, 230, 0.4);
@@ -1063,8 +1077,8 @@ body.mg-active .toasts {
 
 /* ─── Панель журнала ─── */
 .event-log-card {
-  max-width: 460px;
-  width: 100%;
+  /* ★ Размеры карточки уже считает .modal-card с поправкой на zoom —
+     свои width/max-width здесь только ломали бы компенсацию. */
 }
 .event-log-body {
   max-height: 60vh;
@@ -2723,16 +2737,7 @@ body.tg-fullscreen #app { max-width: none; }
   zoom: var(--ui-scale);
 }
 
-/* Модалки, туториал, лор, рулетка и прочие оверлеи живут прямыми
-   детьми body — масштабируем их все одним правилом. */
-body > :not(#app):not(script):not(style):not(link) {
-  zoom: var(--ui-scale);
-}
-
-/* В полноширинном режиме модалки тянутся на весь экран: при zoom они
-   остаются по центру, но карточка не должна вылезать за узкую колонку. */
-@media (min-width: 900px) {
-  .modal-card {
-    max-width: 460px;
-  }
-}
+/* ★ Оверлеи (модалки, туториал, лор, рулетка, тосты) — это fixed-слои.
+   Их НЕ масштабируем: zoom на fixed растягивает inset:0 в scale раз,
+   и содержимое с кнопками закрытия уезжает за границы экрана.
+   Масштабируем только содержимое: HUD и карточку модалки (с компенсацией). */

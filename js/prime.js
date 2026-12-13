@@ -58,8 +58,27 @@ const PRIME_MERGE_UPGRADE = {
   wormhole2: 'wormhole3',
 };
 
+// ★ Следующий по редкости объект: пара одинаковых всегда повышает ранг.
+//   Раньше сливались ТОЛЬКО цепочки ЧД/кротовых нор, а пульсары, линзы
+//   и кварковые войды копились в сейве и в админке бесконечно.
+function primeRarityUpgrade(objectKey) {
+  const base = primeObjectRank(objectKey);
+  if (!(base > 0)) return null;
+  let best = null;
+  let bestRank = Infinity;
+  for (const key in PRIME_OBJECT_RARITY) {
+    if (key === objectKey) continue;
+    const rank = PRIME_OBJECT_RARITY[key];
+    if (rank > base && rank < bestRank) { bestRank = rank; best = key; }
+  }
+  return best;
+}
+
 function primeMergeUpgrade(objectKey) {
-  return PRIME_MERGE_UPGRADE[objectKey] || null;
+  // Явная таблица сильнее лестницы: у кротовых нор своя ветка.
+  const explicit = PRIME_MERGE_UPGRADE[objectKey];
+  if (explicit && PRIME_OBJECTS[explicit]) return explicit;
+  return primeRarityUpgrade(objectKey);
 }
 
 function primeSystemKey(sys) {
@@ -96,7 +115,9 @@ function mergeDuplicatePrimeSystems(list, opts) {
 
   let guard = 0;
   let merged = true;
-  while (merged && guard++ < 64) {
+  // Запас на большие списки: каждый проход схлопывает одну пару.
+  const GUARD_MAX = 512;
+  while (merged && guard++ < GUARD_MAX) {
     merged = false;
     const groups = {};
     for (let i = 0; i < work.length; i++) {
@@ -110,12 +131,30 @@ function mergeDuplicatePrimeSystems(list, opts) {
       const idxs = groups[keys[k]];
       if (idxs.length < 2) continue;
       const upgradeKey = primeMergeUpgrade(keys[k]);
-      if (!upgradeKey) continue; // уже предельный ранг — дубли остаются
       const kept = work[idxs[0]];
+      if (!upgradeKey) {
+        // ★ Максимальный ранг: повышать некуда, но дубли в сейве не копим.
+        //   Два топ-объекта → один, радиус поглощения чуть больше.
+        const topData = Object.assign({}, kept.primeData || kept.primeSystem || {});
+        const radius = Number(topData.absorbRadius) || 0;
+        topData.absorbRadius = radius > 0 ? Math.round(radius * 1.1) : radius;
+        topData.mergedCount = (Number(topData.mergedCount) || 1) + 1;
+        kept.primeData = topData;
+        kept.isPrime = true;
+        if (typeof (opts && opts.onMerge) === 'function') {
+          try { opts.onMerge(kept, work[idxs[1]]); } catch (e) { /* ignore */ }
+        }
+        work.splice(idxs[1], 1);
+        merged = true;
+        break;
+      }
       const data = upgradePrimeData(kept.primeData || kept.primeSystem, upgradeKey);
       if (!data) continue;
       kept.primeData = data;
       kept.isPrime = true;
+      if (typeof (opts && opts.onMerge) === 'function') {
+        try { opts.onMerge(kept, work[idxs[1]]); } catch (e) { /* ignore */ }
+      }
       work.splice(idxs[1], 1);
       merged = true;
       break;
@@ -143,19 +182,37 @@ function mergeDuplicatePrimesInSave(S) {
   }
   if (candidates.length < 2) return 0;
   const before = candidates.length;
-  mergeDuplicatePrimeSystems(candidates);
+  // ★ Карта «съеденная система → поглотитель»: цель вторжения или индекс
+  //   активной системы, смотревшие на удалённый дубль, должны переехать
+  //   на выжившую (улучшенную) систему, а не на следующую случайную.
+  const absorbedInto = new Map();
+  mergeDuplicatePrimeSystems(candidates, {
+    onMerge: function (kept, gone) { absorbedInto.set(gone, kept); },
+  });
   const removed = before - candidates.length;
   if (removed <= 0) return 0;
 
   const alive = new Set(candidates);
   const remap = {};
   const next = [];
+  const newIndexByObj = new Map();
+  const absorbedOrig = [];
   for (let i = 0; i < S.otherSystems.length; i++) {
     const sys = S.otherSystems[i];
-    remap[i] = next.length;
     const mergedAway = primeIdxs.indexOf(i) !== -1 && sys && typeof sys === 'object' && !alive.has(sys);
-    if (mergedAway) continue;
+    if (mergedAway) {
+      absorbedOrig.push([i, absorbedInto.get(sys) || null]);
+      continue;
+    }
+    remap[i] = next.length;
+    if (sys && typeof sys === 'object') newIndexByObj.set(sys, next.length);
     next.push(sys);
+  }
+  for (let k = 0; k < absorbedOrig.length; k++) {
+    const origIdx = absorbedOrig[k][0];
+    const kept = absorbedOrig[k][1];
+    const target = (kept && newIndexByObj.has(kept)) ? newIndexByObj.get(kept) : null;
+    if (target != null) remap[origIdx] = target;
   }
   S.otherSystems = next;
   if (typeof remap[activeIdx] === 'number') S.activeSystemIdx = remap[activeIdx];

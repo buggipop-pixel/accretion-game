@@ -591,7 +591,13 @@ try {
   assert('Газ: плотность базируется на сохранённом значении', /GAS\.base/.test(physCode));
   assert('Подсказка: пульс снимается при скрытии', /function clearPulse\(\)/.test(tutCode) && /clearPulse\(\)/.test(tutCode));
   assert('Подсказка: «Где это?» держит пульс ограниченное время', /pulse\(st\.target, 15000\)/.test(tutCode));
-  assert('UI: HUD и оверлеи масштабируются через --ui-scale', /zoom:\s*var\(--ui-scale\)/.test(cssCode) && /body > :not\(#app\)/.test(cssCode));
+  assert('UI: HUD и карточка модалки масштабируются через --ui-scale',
+    /\.hud\s*\{[^}]*zoom:\s*var\(--ui-scale\)/.test(cssCode) &&
+    /\.modal-card\s*\{[^}]*zoom:\s*var\(--ui-scale\)/.test(cssCode));
+  assert('Модалки: fixed-слой НЕ масштабируется (кнопка закрытия в экране)',
+    !/body > :not\(#app\)[^}]*zoom/.test(cssCode) &&
+    /\.modal\s*\{[^}]*overflow-y:\s*auto/.test(cssCode) &&
+    /max-height:\s*calc\(\(100dvh - 32px\) \/ var\(--ui-scale\)\)/.test(cssCode));
   assert('UI: масштаб считается от разрешения', /function computeUiScale\(\)/.test(mainCode) && /--ui-scale/.test(mainCode));
 } catch (e) {
   console.error('   audit-regressions: ' + e.message);

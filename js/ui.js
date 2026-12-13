@@ -1154,29 +1154,57 @@ function initUI() {
   }
 }
 
-// Глобальное закрытие модалки (по клику на фон или Esc)
+// Глобальное закрытие модалок (клик по фону или Esc).
+// ★ Раньше работало только для #modal. На телефоне высокие окна не всегда
+//   дают дотянуться до нижней «Закрыть», поэтому закрываем ЛЮБОЕ окно
+//   кликом по тёмному фону вокруг карточки — но только если в окне уже
+//   есть действие «Закрыть/Отмена/Понятно», чтобы не проскочить важный шаг.
 (function setupModalClose() {
-  function attach() {
-    const modal = document.getElementById('modal');
-    if (!modal) { setTimeout(attach, 200); return; }
-    if (modal.dataset.closeAttached === '1') return;
-    modal.dataset.closeAttached = '1';
-    
-    modal.addEventListener('click', function(e) {
-      if (e.target === modal) {
-        if (typeof closeEvolutionModal === 'function') closeEvolutionModal();
-        else modal.classList.remove('show');
-      }
-    });
-    document.addEventListener('keydown', function(e) {
-      if (e.key === 'Escape' && modal.classList.contains('show')) {
-        if (typeof closeEvolutionModal === 'function') closeEvolutionModal();
-        else modal.classList.remove('show');
-      }
-    });
+  // Окна, где закрытие — осознанное решение игрока.
+  const PROTECTED = { neglectModal: 1, nicknameModal: 1, welcomeShieldModal: 1, dailyModal: 1 };
+  const CLOSE_WORDS = /Закрыть|Отмена|✕|Понятно|Продолжить|Хорошо|Принять/i;
+
+  function hasCloseAction(m) {
+    if (!m) return false;
+    const btns = m.querySelectorAll('.modal-card button');
+    for (let i = 0; i < btns.length; i++) {
+      if (CLOSE_WORDS.test(btns[i].textContent || '')) return true;
+    }
+    return false;
   }
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', attach);
-  else attach();
+
+  function closeModal(m) {
+    if (!m) return;
+    if (m.id === 'modal' && typeof closeEvolutionModal === 'function') {
+      closeEvolutionModal();
+      return;
+    }
+    m.classList.remove('show');
+  }
+
+  function topmostModal() {
+    const list = document.querySelectorAll('.modal.show');
+    for (let i = list.length - 1; i >= 0; i--) {
+      const m = list[i];
+      if (!PROTECTED[m.id]) return m;
+    }
+    return null;
+  }
+
+  document.addEventListener('click', function(e) {
+    const m = e.target;
+    if (!m || !m.classList || !m.classList.contains('modal')) return;
+    if (!m.classList.contains('show')) return;
+    if (PROTECTED[m.id]) return;
+    if (m.id !== 'modal' && !hasCloseAction(m)) return;
+    closeModal(m);
+  });
+
+  document.addEventListener('keydown', function(e) {
+    if (e.key !== 'Escape') return;
+    const m = topmostModal();
+    if (m) closeModal(m);
+  });
 })();
 
 // ═══════════════════════════════════════════════════════════════

@@ -745,6 +745,74 @@ function mergeChestInventory(localArr, cloudArr) {
   return out;
 }
 
+// ★ Только чтение облачного сейва: не применяет его и не трогает версию.
+//   Нужно перед пушем dirty-сейва — забрать выдачи админа/поддержки.
+async function fetchCloudSaveRaw() {
+  if (!CLOUD_ENABLED) return null;
+  const initData = getTgInitData();
+  if (!initData) return null;
+  try {
+    const r = await cloudApi('/api/load', { initData });
+    return (r && r.data) ? r.data : null;
+  } catch (e) {
+    console.warn('[cloudsave] raw load failed:', e && e.message);
+    return null;
+  }
+}
+
+// ★ Переносит в локальный S то, что выдано игроку не им самим (сундуки,
+//   щиты, бустер, флот, автоборона). Без этого следующий push затёр бы
+//   подарок админа в облаке: игрок так и не увидел бы сундук в инвентаре.
+//   Возвращает количество полей, которые реально изменились.
+function mergeCloudGiftsIntoLocal(cloudData) {
+  if (!cloudData || typeof cloudData !== 'object' || typeof S === 'undefined' || !S) return 0;
+  let changed = 0;
+
+  if (Array.isArray(cloudData.chestInventory)) {
+    const before = JSON.stringify(Array.isArray(S.chestInventory) ? S.chestInventory : []);
+    S.chestInventory = mergeChestInventory(S.chestInventory, cloudData.chestInventory);
+    if (JSON.stringify(S.chestInventory) !== before) changed++;
+  }
+
+  const maxInto = function (field) {
+    const v = Number(cloudData[field]) || 0;
+    if (v > (Number(S[field]) || 0)) { S[field] = v; changed++; }
+  };
+  maxInto('shieldUntil');
+  maxInto('defenseShieldUntil');
+
+  const cloudBoost = Number(cloudData.boosters && cloudData.boosters.incomeUntil) || 0;
+  if (cloudBoost > (Number(S.boosters && S.boosters.incomeUntil) || 0)) {
+    if (!S.boosters) S.boosters = { incomeUntil: 0 };
+    S.boosters.incomeUntil = cloudBoost;
+    changed++;
+  }
+
+  if (cloudData.fleet && typeof cloudData.fleet === 'object') {
+    const merged = ownedCountersMax(S.fleet || {}, cloudData.fleet);
+    if (JSON.stringify(merged) !== JSON.stringify(S.fleet || {})) {
+      S.fleet = merged;
+      changed++;
+    }
+  }
+
+  // Автоборона: спорит только тот, у кого свежее метка состояния.
+  const cAt = Number(cloudData.defenseStateAt) || 0;
+  const lAt = Number(S.defenseStateAt) || 0;
+  if (cAt > lAt) {
+    S.nightDefenseLevel = ownedNum(cloudData.nightDefenseLevel);
+    S.nightDefenseExpiresAt = ownedNum(cloudData.nightDefenseExpiresAt);
+    S.defensePaidMetal = ownedNum(cloudData.defensePaidMetal);
+    S.defenseTermSource = String(cloudData.defenseTermSource || '');
+    S.defenseStateAt = cAt;
+    if (!S.nightConfig) S.nightConfig = { mode: 'balanced', cometHours: 0, expeditionPercent: 0 };
+    S.nightConfig.defenseEnabled = true;
+    changed++;
+  }
+
+  return changed;
+}
+
 function mergeOwnedProgress(local, cloud) {
   if (!cloud || typeof cloud !== 'object') return cloud;
   if (!local || typeof local !== 'object') return cloud;
@@ -1567,6 +1635,19 @@ async function syncCloudOnStart() {
         //   «откатывался» на каждом входе. Арбитр теперь — ответ сервера:
         //   успешный save или 409 с актуальным сейвом.
         console.log('[Sync] Есть несохранённый локальный прогресс — сначала отправляем его в облако.');
+        // ★ Перед пушем забираем из облака «подарки» (сундуки, щиты,
+        //   бустер, флот, автоборона). Раньше dirty-сейв затирал их
+        //   в облаке — игрок так и не видел выданный сундук.
+        try {
+          const cloudGifts = await fetchCloudSaveRaw();
+          if (cloudGifts && mergeCloudGiftsIntoLocal(cloudGifts) > 0) {
+            if (typeof saveGame === 'function') saveGame({ skipCloud: true });
+            if (typeof updateUI === 'function') updateUI();
+            console.log('[Sync] Из облака перенесены выдачи (сундуки/щиты/бустер).');
+          }
+        } catch (e) {
+          console.warn('[Sync] не удалось забрать выдачи из облака:', e && e.message);
+        }
         const pushed = await cloudSaveGame();
         if (pushed && pushed.ok) {
           _cloudPushFailStreak = 0;
