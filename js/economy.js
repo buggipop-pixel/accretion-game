@@ -310,7 +310,7 @@ function metalsCap() {
   const hoursRaw = Number(econ.metalsCapHours);
   const hours = (isFinite(hoursRaw) && hoursRaw > 0) ? hoursRaw : 2;
 
-  const cap = Math.max(flat, metalsPerSec() * 3600 * hours);
+  const cap = Math.max(flat, metalsRateForCap() * 3600 * hours);
   return isFinite(cap) ? Math.floor(cap) : flat;
 }
 window.metalsCap = metalsCap;
@@ -748,6 +748,70 @@ function currentGoal() {
   return null;
 }
 
+// ★ «Стабильный» доход — ТОЛЬКО для расчёта лимитов хранилища.
+//   Раньше кап считался как N часов ТЕКУЩЕГО дохода, а доход энергии
+//   зависит от накопленной цивилизации (civ²): пока цив растёт, максимум
+//   энергии ползёт вверх каждую секунду. Плюс кап подпрыгивал от
+//   временных бустеров/событий. Итог — «максимальный кап постоянно растёт».
+//   Здесь те же величины, но: civ берётся по ПОТОЛКУ уровня хранилища,
+//   без бустера, мировых событий и штрафов за вторжение.
+function civCapValue() {
+  const lvl = Math.max(1, Math.min(7, Number((S.storageLevels || {}).civ) || 1));
+  const hours = STORAGE_CFG.getDustCapHours(lvl);
+  const flat = STORAGE_CFG.getCivFlatCap(lvl);
+  const rate = (typeof civPerSec === 'function' ? civPerSec() : 0) * 3600 * hours;
+  const cap = Math.max(flat, isFinite(rate) ? rate : 0);
+  return isFinite(cap) ? cap : flat;
+}
+
+function dustRateForCap() {
+  const st = STAGES[S.stage];
+  if (!st) return 0;
+  if (S.stage === 'cloud' || S.stage === 'condense' || S.stage === 'protostar') return 0;
+  const base = Number(st.baseRate) || 0;
+  const pRate = Number(planetRate()) || 0;
+  const gMult = Number(gammaMult()) || 1;
+  const galMult = Number(galaxyMult()) || 1;
+  const techMult = Number(1 + ((S.techLevels && S.techLevels.astro) || 0) * 0.15) || 1;
+  const primeMultiplier = (typeof primeBonusMult === 'function') ? primeBonusMult('dust') : 1;
+  const rate = (base + pRate) * gMult * galMult * primeMultiplier * techMult;
+  return isFinite(rate) ? Math.max(0, rate) : 0;
+}
+
+function energyRateForCap() {
+  const c = (typeof civPlanetCount === 'function') ? civPlanetCount() : 0;
+  if (c === 0) return 0;
+  const levels = S.storageLevels || { energy: 1 };
+  const base = civCapValue();
+  const techMult = Number(1 + ((S.techLevels && S.techLevels.quantum) || 0) * 0.20) || 1;
+  const lvlMult = Math.pow(1.5, (Number(levels.energy) || 1) - 1);
+  const civCurve = (base * base) / (base + 3);
+  const primeMultiplier = (typeof primeBonusMult === 'function') ? primeBonusMult('energy') : 1;
+  const rate = civCurve * c * 0.5 * lvlMult * techMult * primeMultiplier;
+  return isFinite(rate) ? Math.max(0, rate) : 0;
+}
+
+function metalsRateForCap() {
+  let sum = 0;
+  const now = Date.now();
+  const civBase = civCapValue();
+  let hasLava = false;
+  forEachOwnedSystem(function (idx, planets, starType, systemType, incomeBonus, primeData, damaged) {
+    if (damaged) return;
+    for (let i = 0; i < planets.length; i++) {
+      const p = planets[i];
+      if (!isPlanetProducing(p, now)) continue;
+      const pt = PLANET_TYPES[p.type];
+      if (pt && pt.bonus && pt.bonus.type === 'metals') {
+        hasLava = true;
+        sum += Number(pt.bonus.metalsPerSec) || 0;
+      }
+    }
+  });
+  if (hasLava && civBase > 100) sum *= 1 + Math.floor(civBase / 1000) * 0.1;
+  return isFinite(sum) ? Math.max(0, sum) : 0;
+}
+
 // ─── Кап хранилища (Абсолютная защита от NaN) ───
 function getResourceCap(res) {
   const levels = S.storageLevels || { dust: 1, energy: 1, civ: 1 };
@@ -761,7 +825,7 @@ function getResourceCap(res) {
     const lvl = getLevel('dust');
     const hours = STORAGE_CFG.getDustCapHours(lvl);
     const flat = STORAGE_CFG.getDustFlatCap(lvl);
-    const rateCap = dustPerSec() * 3600 * hours;
+    const rateCap = dustRateForCap() * 3600 * hours;
     let cap = Math.max(flat, rateCap);
     return isFinite(cap) ? Math.floor(cap) : 50000;
   }
@@ -769,7 +833,7 @@ function getResourceCap(res) {
     const lvl = getLevel('energy');
     const hours = STORAGE_CFG.getDustCapHours(lvl);
     const flat = STORAGE_CFG.getEnergyFlatCap(lvl);
-    const rateCap = energyPerSec() * 3600 * hours;
+    const rateCap = energyRateForCap() * 3600 * hours;
     let cap = Math.max(flat, rateCap);
     return isFinite(cap) ? Math.floor(cap) : 10000;
   }
