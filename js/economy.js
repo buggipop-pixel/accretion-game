@@ -494,6 +494,31 @@ function defenseActivationCost(level) {
 }
 window.defenseActivationCost = defenseActivationCost;
 
+// ★ Ручной ВЫКЛ автобороны: возврат 70% уплаченного металла.
+//   Возвращаем только с ОПЛАЧЕННОГО срока. Трофейную/наградную оборону
+//   не монетизируем — иначе «ВКЛ → ВЫКЛ» печатал бы металл из воздуха.
+//   Старые сейвы без метки оплаты оцениваем по цене уровня.
+function defenseCancelRefundPct() {
+  const cfg = (typeof INVASION_CFG !== 'undefined') ? INVASION_CFG : {};
+  const v = Number(cfg.defenseCancelRefundPct);
+  return (isFinite(v) && v > 0 && v <= 1) ? v : 0.7;
+}
+function defenseCancelRefund(paidMetal, level, source) {
+  const src = String(source || '');
+  if (src && src !== 'purchase') return 0;
+  const lvl = Math.max(0, Math.min(5, Math.round(Number(level) || 0)));
+  let base = Math.max(0, Number(paidMetal) || 0);
+  if (!(base > 0)) {
+    base = (typeof defenseActivationCost === 'function')
+      ? Math.max(0, Number(defenseActivationCost(lvl)) || 0)
+      : 0;
+  }
+  if (!(base > 0)) return 0;
+  return Math.floor(base * defenseCancelRefundPct());
+}
+window.defenseCancelRefundPct = defenseCancelRefundPct;
+window.defenseCancelRefund = defenseCancelRefund;
+
 // ─── Верфь: цена одного корабля ────────────────────────────────
 function fleetShipPrice(key) {
   const ships = (typeof FLEET_CFG !== 'undefined' && FLEET_CFG.ships) ? FLEET_CFG.ships : {};
@@ -760,11 +785,35 @@ function getResourceCap(res) {
   return 1000;
 }
 
-// ★ Цена апгрейда хранилища — 4 часа текущего дохода в пыли.
-//   Раньше цена = flatCap(level) × share (до 9× текущего капа):
-//   на 6→7 это было ~540 часов добычи. Теперь ветка масштабируется.
+// ★ Цена апгрейда хранилища — часы дохода СВОЕГО ресурса, растущие с уровнем.
+//   Эволюция формулы:
+//   1) flatCap(level) × share — до 9× капа, на 6→7 ~540 часов добычи (слишком дорого);
+//   2) 4 часа дохода с полом 100k — дешёво в начале: все 6 уровней стоили
+//      одинаково, а каждый уровень давал +8…12 часов капа. Игрок выкупал
+//      ветку «почти бесплатно», особенно при нулевом/низком доходе;
+//   3) сейчас: часы дорожают с уровнем (4 + 2×уровень, всего 54 ч за ветку
+//      против ~64 ч прироста капа) + пол растёт вдвое за уровень.
+//   ★ Каждая ветка платится СВОИМ ресурсом (пыль/энергия/цивилизация),
+//     а не только пылью — это обещают лор и подсказки игры.
 function storageUpgradeCost(res, level) {
-  return Math.max(100000, Math.floor(dustPerSec() * 3600 * 4));
+  const def = (typeof STORAGE_CFG !== 'undefined' && STORAGE_CFG) ? STORAGE_CFG : {};
+  const maxLvl = (Number(def.maxLevel) || 7);
+  const lvl = Math.max(1, Math.min(maxLvl - 1, Math.floor(Number(level) || 1)));
+  const hours = (Number(def.upgradeHours) || 4) + (Number(def.upgradeHoursStep) || 2) * (lvl - 1);
+  // Доход именно того ресурса, которым платим.
+  let rate = 0;
+  if (res === 'energy') rate = (typeof energyPerSec === 'function') ? energyPerSec() : 0;
+  else if (res === 'civ') rate = (typeof civPerSec === 'function') ? civPerSec() : 0;
+  else rate = dustPerSec();
+  const income = Math.max(0, Number(rate) || 0);
+  const byIncome = income * 3600 * hours;
+  const floorBase = res === 'energy'
+    ? (Number(def.upgradeFloorEnergy) || 25000)
+    : (res === 'civ' ? (Number(def.upgradeFloorCiv) || 125) : (Number(def.upgradeFloor) || 100000));
+  const floorGrowth = Number(def.upgradeFloorGrowth) || 2;
+  const floor = floorBase * Math.pow(floorGrowth, lvl - 1);
+  const cost = Math.max(floor, byIncome);
+  return isFinite(cost) ? Math.ceil(cost) : Math.ceil(floor);
 }
 window.storageUpgradeCost = storageUpgradeCost;
 

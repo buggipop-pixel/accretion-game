@@ -111,6 +111,17 @@ function openPremiumShop() {
 
     <div class="info-box">
       <div class="row-stat">
+        <span>🎒 Инвентарь сундуков</span>
+        <span>${chestInventoryCount() ? (chestInventoryCount() + ' неоткрытых') : 'пусто'}</span>
+      </div>
+      <div class="modal-sub" style="margin-top:4px;color:#8b7fd4;">Сундуки, выданные поддержкой или через админку: открываются когда удобно.</div>
+      <button class="pour-btn" style="width:100%;margin-top:8px;" onclick="openChestInventory()">
+        🎒 Открыть инвентарь${chestInventoryCount() ? ' (' + chestInventoryCount() + ')' : ''}
+      </button>
+    </div>
+
+    <div class="info-box">
+      <div class="row-stat">
         <span>🚀 Бустер Дохода (×${PREMIUM_CFG.booster.incomeMult})</span>
         <span>${boostActive ? 'Активен ' + boostLeft + 'ч' : PREMIUM_CFG.booster.hours + ' часа'}</span>
       </div>
@@ -298,7 +309,7 @@ function activatePremiumShieldReward(untilMs) {
   document.getElementById('modal').classList.remove('show');
 }
 
-function startChestRoulette(forcedKey) {
+function startChestRoulette(forcedKey, onDone) {
   // 1. Определяем победителя
   const loot = CHEST_CFG.lootTable;
   let selectedKey = null;
@@ -388,6 +399,11 @@ function startChestRoulette(forcedKey) {
     rouletteActive = false;
     overlay.remove();
     showChestResult(winningPrime);
+    // ★ Колбэк для инвентаря: награда уже применена showChestResult,
+    //   можно гасить запись сундука. Без колбэка обычная покупка.
+    if (typeof onDone === 'function') {
+      try { onDone(selectedKey); } catch (e) { console.warn('[chest] onDone:', e && e.message); }
+    }
   }, 4200);
 }
 
@@ -535,6 +551,148 @@ function showChestResult(prime, opts) {
   requestAnimationFrame(drawAnim);
   if (typeof playSFX === 'function') playSFX('ui_levelup');
 }
+
+// ─── ИНВЕНТАРЬ СУНДУКОВ ──────────────────────────────────────
+// ★ Сундуки за донат и выданные через админку/поддержку теперь НЕ
+//   открываются мгновенно: администратор кладёт запись в
+//   S.chestInventory, а игрок открывает её сам. Награда (rewardKey)
+//   фиксируется при выдаче, чтобы админ/сервер решал лут, а не клиент.
+//   Открытые записи НЕ удаляем, а помечаем opened:true — облачная
+//   сверка видит «этот уже открыт» и не воскрешает его.
+const _chestOpening = Object.create(null);
+
+function chestInventoryList() {
+  if (!Array.isArray(S.chestInventory)) S.chestInventory = [];
+  return S.chestInventory;
+}
+
+function unopenedChests() {
+  return chestInventoryList().filter(function (c) { return c && !c.opened; });
+}
+
+function chestInventoryCount() {
+  return unopenedChests().length;
+}
+
+function _chestEsc(v) {
+  return String(v == null ? '' : v).replace(/[&<>"']/g, function (ch) {
+    return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch];
+  });
+}
+
+function _chestSourceLabel(src) {
+  if (src === 'purchase') return 'покупка';
+  if (src === 'support') return 'поддержка';
+  return 'админка';
+}
+
+function _chestDate(ts) {
+  const n = Number(ts);
+  if (!isFinite(n) || n <= 0) return '';
+  try { return new Date(n).toLocaleDateString('ru-RU'); } catch (e) { return ''; }
+}
+
+function openInventoryChest(id) {
+  const entry = chestInventoryList().filter(function (c) {
+    return c && c.id === id && !c.opened;
+  })[0];
+  if (!entry || _chestOpening[id]) return;
+  if (typeof PRIME_OBJECTS !== 'undefined' && !PRIME_OBJECTS[entry.rewardKey]) {
+    if (typeof toast === 'function') toast('Сундук повреждён', 'Награда не найдена — напиши в поддержку');
+    return;
+  }
+  _chestOpening[id] = true;
+  const modal = document.getElementById('modal');
+  if (modal) modal.classList.remove('show');
+  startChestRoulette(entry.rewardKey, function () {
+    entry.opened = true;
+    entry.openedAt = Date.now();
+    delete _chestOpening[id];
+    if (typeof saveGame === 'function') saveGame();
+    if (typeof updateUI === 'function') updateUI();
+    // ★ Не открываем инвентарь поверх экрана награды: сначала игрок
+    //   смотрит, что выпало, и уже потом возвращается за остальными.
+  });
+}
+
+function openChestInventory() {
+  const card = document.getElementById('modalCard');
+  const modal = document.getElementById('modal');
+  if (!card || !modal) return;
+  const items = unopenedChests();
+  let rows = '';
+  if (!items.length) {
+    rows = '<div class="info-box" style="text-align:center;padding:18px 10px;">'
+      + '<div class="modal-sub">Пока пусто. Сундуки появятся здесь, когда их выдадут через поддержку или админку.</div>'
+      + '</div>';
+  } else {
+    rows = items.map(function (c) {
+      return '<div class="info-box">'
+        + '<div class="row-stat">'
+        + '<span>🎁 Космический сундук</span>'
+        + '<span>' + _chestEsc(_chestSourceLabel(c.source)) + ' · ' + _chestEsc(_chestDate(c.grantedAt)) + '</span>'
+        + '</div>'
+        + '<div class="modal-sub" style="margin-top:4px;color:#8b7fd4;">Гарантированный Прайм-объект. Награда откроется после прокрутки.</div>'
+        + '<button class="stars-btn" style="margin-top:8px;background:linear-gradient(135deg,#ffcc00,#ff9900);color:#000;" data-chest-open="' + _chestEsc(c.id) + '">Открыть</button>'
+        + '</div>';
+    }).join('');
+  }
+  card.innerHTML = '<div class="modal-title">🎒 Инвентарь сундуков</div>'
+    + '<div class="modal-sub">Неоткрытых: ' + items.length + '</div>'
+    + rows
+    + '<button class="pour-btn" style="width:100%;margin-top:10px;" data-chest-back="1">← В магазин</button>';
+  modal.classList.add('show');
+  const openBtns = card.querySelectorAll('[data-chest-open]');
+  for (let i = 0; i < openBtns.length; i++) {
+    (function (btn) {
+      btn.addEventListener('click', function () { openInventoryChest(btn.getAttribute('data-chest-open')); });
+    })(openBtns[i]);
+  }
+  const back = card.querySelector('[data-chest-back]');
+  if (back) back.addEventListener('click', function () { openPremiumShop(); });
+}
+
+let _chestNotifyShown = false;
+
+// ★ Чип в HUD: выданный через поддержку/админку сундук не должен теряться
+//   в глубине магазина. Показываем только когда есть неоткрытые, чтобы не
+//   засорять док. Сравниваем с прошлым значением: updateUI зовётся часто.
+let _chestChipSig = null;
+function syncChestChip() {
+  const el = document.getElementById('chestChip');
+  if (!el) return;
+  const n = chestInventoryCount();
+  const sig = n > 0 ? String(n) : '';
+  if (sig === _chestChipSig) return;
+  _chestChipSig = sig;
+  if (!n) {
+    el.style.display = 'none';
+    return;
+  }
+  el.textContent = '🎒 ' + n;
+  el.title = n === 1 ? 'Сундук в инвентаре — открыть' : 'Неоткрытых сундуков: ' + n;
+  el.style.display = '';
+}
+
+function maybeNotifyChestInventory() {
+  syncChestChip();
+  if (_chestNotifyShown) return;
+  const n = chestInventoryCount();
+  if (!n) return;
+  _chestNotifyShown = true;
+  if (typeof toast === 'function') {
+    toast('🎁 Сундук в инвентаре', n === 1
+      ? 'Открой его: 🎒 в доке или ⚙ → «Сундуки»'
+      : 'Неоткрытых сундуков: ' + n + '. 🎒 в доке или ⚙ → «Сундуки»');
+  }
+}
+
+window.chestInventoryCount = chestInventoryCount;
+window.unopenedChests = unopenedChests;
+window.openChestInventory = openChestInventory;
+window.openInventoryChest = openInventoryChest;
+window.maybeNotifyChestInventory = maybeNotifyChestInventory;
+window.syncChestChip = syncChestChip;
 
 // ★ Цена бустера — полчаса текущей металлодобычи (не константа).
 // priceHours из конфига, чтобы баланс правился в одном месте.

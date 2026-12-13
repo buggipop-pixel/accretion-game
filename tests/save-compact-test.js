@@ -160,11 +160,12 @@ assert('Сейв пишется', saveGame() === true);
 const rawStored = storage['accretion_v17'];
 assert('Сейв лежит в localStorage', !!rawStored);
 const stored = JSON.parse(rawStored);
-assert('Формат помечен sp=2', stored.sp === 2);
-assert('Объём сейва меньше исходного минимум в 2.5 раза',
-  rawStored.length * 2.5 < fullRaw.length,
+assert('Формат помечен sp=3', stored.sp === 3, String(stored.sp));
+assert('Системы пишутся массивами (sp=3)', Array.isArray(stored.otherSystems[1]), String(stored.otherSystems[1] && stored.otherSystems[1].constructor && stored.otherSystems[1].constructor.name));
+assert('Объём сейва меньше исходного минимум в 4 раза',
+  rawStored.length * 4 < fullRaw.length,
   'full=' + fullRaw.length + ' stored=' + rawStored.length + ' (×' + (fullRaw.length / rawStored.length).toFixed(2) + ')');
-assert('При 2000 систем сейв влезает в 2.5 млн символов', rawStored.length < 2500000, String(rawStored.length));
+assert('При 2000 систем сейв влезает в 1.5 млн символов', rawStored.length < 1500000, String(rawStored.length));
 // ─── Повторные сейвы не раздувают хранилище ──────────────────
 // ★ Один игрок = один ключ сейва: повторная запись перезаписывает его,
 //   а не добавляет версии/бэкапы.

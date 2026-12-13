@@ -35,6 +35,12 @@ const S = {
   storageProgress: { dust: 0, energy: 0, civ: 0 },
   boosters: { incomeUntil: 0 }, // Временный бустер x2
   boosterDay: 0, // индекс дня последней покупки бустера за металл
+  // ★ Инвентарь сундуков: выданные через админку/поддержку сундуки,
+  //   которые игрок открывает сам. Элемент:
+  //   { id, rewardKey, source: 'admin'|'purchase', grantedAt, opened, openedAt? }
+  //   rewardKey фиксируется в момент выдачи, а награда применяется
+  //   только при открытии (см. js/premium.js → openInventoryChest).
+  chestInventory: [],
   // ─── Ежедневные награды ───
   // ★ lastClaimedDay — номер ЕДИНОГО игрового дня (serverDayIndex), в который
   //   забрали награду. Именно он решает «можно ли забрать»: rolling 24 часа
@@ -75,6 +81,11 @@ const S = {
   nightConfig: { mode: 'balanced', defenseEnabled: true, cometHours: 0, expeditionPercent: 0 },
   nightDefenseLevel: 0,
   nightDefenseExpiresAt: 0,
+  // ★ Метка оплаты текущего срока обороны: с неё считается возврат 70%
+  //   при ручном ВЫКЛ. defenseStateAt — «кто свежее» для сверки с облаком.
+  defensePaidMetal: 0,
+  defenseTermSource: '',
+  defenseStateAt: 0,
   shieldUntil: 0,
   // ★ Щит Активной обороны: только против ВТОРЖЕНИЙ (премиум-щит выше
   //   закрывает и вторжения, и мировые события).
@@ -209,6 +220,9 @@ function resetStateValues() {
   S.nightConfig = { mode: 'balanced', defenseEnabled: true, cometHours: 0, expeditionPercent: 0 };
   S.nightDefenseLevel = 0;
   S.nightDefenseExpiresAt = 0;
+  S.defensePaidMetal = 0;
+  S.defenseTermSource = '';
+  S.defenseStateAt = 0;
   S.shieldUntil = 0;
   S.defenseShieldUntil = 0;
   S.offlineAttacksDone = 0;
@@ -251,6 +265,9 @@ function resetStateValues() {
   S.lastTick = Date.now();
   S.eventTimer = 0; S.collisionTimer = 0; S.gammaDebuff = 0;
   S.gasDensity = 1;
+  // ★ Полный сброс прогресса сжигает и инвентарь сундуков. Вспышка
+  //   сверхновой его НЕ сбрасывает: это предметы за донат (см. prestige.js).
+  S.chestInventory = [];
   S.activeMinigame = null;
   S.settings = { brightness: 1.0, sound: true, pushEnabled: true };
   S.vis = { collapse: 0, macroMergeAnims: {} };
@@ -261,6 +278,47 @@ function resetStateValues() {
     MISS.lastCometAt = 0; MISS.lastExpeditionAt = 0;
   }
 }
+
+// ★ Нормализация инвентаря сундуков при загрузке сейва.
+//   Причины: старые сейвы без поля, ручная правка админкой, повреждённый
+//   HTML localStorage. Ключ награды обязан быть из PRIME_OBJECTS, а
+//   открытые записи сохраняем как «архив»: по ним облачная сверка
+//   отличает уже открытый сундук от нового и не даёт дубль награды.
+const CHEST_INVENTORY_LIMIT = 100;
+const CHEST_SOURCES = { admin: 1, purchase: 1, support: 1 };
+
+function normalizeChestInventory(list) {
+  if (!Array.isArray(list)) return [];
+  const known = (typeof PRIME_OBJECTS !== 'undefined' && PRIME_OBJECTS) ? PRIME_OBJECTS : null;
+  const seen = Object.create(null);
+  const out = [];
+  for (let i = 0; i < list.length && out.length < CHEST_INVENTORY_LIMIT; i++) {
+    const e = list[i];
+    if (!e || typeof e !== 'object') continue;
+    const rewardKey = String(e.rewardKey || '');
+    if (known && !known[rewardKey]) continue;
+    if (!known && !rewardKey) continue;
+    let id = String(e.id || '');
+    if (!id || id.length > 64) id = 'ch_' + (Number(e.grantedAt) || Date.now()) + '_' + i;
+    if (seen[id]) id = id + '_' + i;
+    seen[id] = 1;
+    let openedAt = Number(e.openedAt);
+    if (!isFinite(openedAt) || openedAt < 0) openedAt = 0;
+    let grantedAt = Number(e.grantedAt);
+    if (!isFinite(grantedAt) || grantedAt < 0) grantedAt = Date.now();
+    const source = String(e.source || 'admin');
+    out.push({
+      id: id,
+      rewardKey: rewardKey,
+      source: CHEST_SOURCES[source] ? source : 'admin',
+      grantedAt: grantedAt,
+      opened: !!e.opened,
+      openedAt: openedAt,
+    });
+  }
+  return out;
+}
+window.normalizeChestInventory = normalizeChestInventory;
 
 // ═══════════════════════════════════════════════════════════════
 //  ПРАЙМ-СИСТЕМЫ: ИДЕНТИФИКАЦИЯ И ЗАЩИТА
@@ -430,18 +488,33 @@ function stripEmptyForSave(data) {
 //  speed пересчитывается из baseOrbitR, mass/diameter — из типа
 //  планеты, поэтому геймплей и внешний вид не меняются.
 // ═══════════════════════════════════════════════════════════════
-const SAVE_SYS_PACK = 2;
+const SAVE_SYS_PACK = 3;
 const PACKED_PLANET_TYPES = ['rocky', 'superEarth', 'iceGiant', 'gasGiant', 'lava'];
+// ★ sp=3: система тоже пишется массивом, а не объектом с длинными именами
+//   полей. На галактике в 10 000 систем имена ключей стоили ~450 тыс.
+//   символов квоты iOS WebView — теперь их нет вообще.
+const PACKED_STAR_TYPES = ['M', 'K', 'G', 'A', 'B'];
+const PACKED_SYSTEM_TYPES = ['single', 'binary', 'trinary'];
 const PACKED_PLANET_KEYS = [
   'type', 'angle', 'speed', 'baseOrbitR', 'orbitR', 'driftPhase',
   'rotation', 'seed', 'forming', 'formUntil', 'mass', 'diameter',
   'moons', 'precession', 'trueAnomaly'
 ];
+const PACKED_SYSTEM_KEYS = ['name', 'starType', 'systemType', 'planets', 'pl'];
 
-function saveRound(v) {
+// ★ Квота WebView считается в символах, поэтому длинные хвосты чисел
+//   ("1.022926" → "1.02") стоят очень дорого: на планете их пять, на
+//   10 000 систем — сотни тысяч символов. Для углов, поворотов и радиусов
+//   двух знаков после запятой визуально не отличить, seed — целое число.
+function saveNum(v, digits) {
   const n = Number(v);
-  return isFinite(n) ? Math.round(n * 1e6) / 1e6 : 0;
+  if (!isFinite(n)) return 0;
+  const k = Math.pow(10, digits);
+  return Math.round(n * k) / k;
 }
+function saveOrbit(v) { return saveNum(v, 2); }
+function saveAngle(v) { return saveNum(v, 2); }
+function saveSeed(v) { return saveNum(v, 0); }
 
 function packedPlanetMass(type) {
   return (typeof planetMass === 'function') ? planetMass(type) : 1;
@@ -455,13 +528,14 @@ function packedPlanetDiameter(type) {
 function packPlanetForSave(p) {
   if (!p || typeof p !== 'object' || Array.isArray(p)) return p;
   const typeIdx = PACKED_PLANET_TYPES.indexOf(p.type);
+  const baseOrbit = saveOrbit(p.baseOrbitR);
   const out = [
     typeIdx >= 0 ? typeIdx : String(p.type || 'rocky'),
-    saveRound(p.baseOrbitR),
-    saveRound(p.angle),
-    saveRound(p.driftPhase),
-    saveRound(p.rotation),
-    saveRound(p.seed)
+    baseOrbit,
+    saveAngle(p.angle),
+    saveAngle(p.driftPhase),
+    saveAngle(p.rotation),
+    saveSeed(p.seed)
   ];
   const extra = {};
   if (p.forming) {
@@ -469,11 +543,11 @@ function packPlanetForSave(p) {
     if (p.formUntil) extra.fu = Math.round(Number(p.formUntil) || 0);
   }
   if (Array.isArray(p.moons) && p.moons.length) extra.m = p.moons;
-  if (Number(p.precession)) extra.p = saveRound(p.precession);
-  if (Number(p.trueAnomaly)) extra.ta = saveRound(p.trueAnomaly);
-  if (Number(p.orbitR) && Number(p.orbitR) !== Number(p.baseOrbitR)) extra.o = saveRound(p.orbitR);
-  if (Number(p.mass) && Number(p.mass) !== packedPlanetMass(p.type)) extra.mass = saveRound(p.mass);
-  if (Number(p.diameter) && Number(p.diameter) !== packedPlanetDiameter(p.type)) extra.di = saveRound(p.diameter);
+  if (Number(p.precession)) extra.p = saveAngle(p.precession);
+  if (Number(p.trueAnomaly)) extra.ta = saveAngle(p.trueAnomaly);
+  if (Number(p.orbitR) && saveOrbit(p.orbitR) !== baseOrbit) extra.o = saveOrbit(p.orbitR);
+  if (Number(p.mass) && Number(p.mass) !== packedPlanetMass(p.type)) extra.mass = saveAngle(p.mass);
+  if (Number(p.diameter) && Number(p.diameter) !== packedPlanetDiameter(p.type)) extra.di = saveAngle(p.diameter);
   // Неизвестные поля не теряем (их могут добавлять будущие фичи).
   for (const k in p) {
     if (PACKED_PLANET_KEYS.indexOf(k) >= 0) continue;
@@ -529,41 +603,57 @@ function unpackPlanetFromSave(p) {
   return planet;
 }
 
-function packSystemsForSave(list) {
-  if (!Array.isArray(list)) return list;
-  const out = new Array(list.length);
-  for (let i = 0; i < list.length; i++) {
-    const sys = list[i];
-    if (!sys || typeof sys !== 'object') { out[i] = sys; continue; }
-    const copy = {};
-    for (const k in sys) {
-      if (k === 'planets') continue;
-      copy[k] = sys[k];
-    }
-    if (Array.isArray(sys.planets)) copy.pl = sys.planets.map(packPlanetForSave);
-    out[i] = copy;
+// Система → [name, starIdx, systemTypeIdx, planets[], extra?]
+function packSystemForSave(sys) {
+  if (!sys || typeof sys !== 'object' || Array.isArray(sys)) return sys;
+  const starIdx = PACKED_STAR_TYPES.indexOf(sys.starType);
+  const typeIdx = PACKED_SYSTEM_TYPES.indexOf(sys.systemType);
+  const out = [
+    String(sys.name || ''),
+    starIdx >= 0 ? starIdx : String(sys.starType || ''),
+    typeIdx >= 0 ? typeIdx : String(sys.systemType || ''),
+    Array.isArray(sys.planets) ? sys.planets.map(packPlanetForSave) : []
+  ];
+  const extra = {};
+  for (const k in sys) {
+    if (PACKED_SYSTEM_KEYS.indexOf(k) >= 0) continue;
+    extra[k] = sys[k];
   }
+  if (Object.keys(extra).length) out[4] = extra;
   return out;
 }
 
-function unpackSystemsFromSave(list) {
-  if (!Array.isArray(list)) return list;
-  const out = new Array(list.length);
-  for (let i = 0; i < list.length; i++) {
-    const sys = list[i];
-    if (!sys || typeof sys !== 'object' || !Object.prototype.hasOwnProperty.call(sys, 'pl')) {
-      out[i] = sys;
-      continue;
+// Обратная совместимость: массив (sp>=3), объект с pl (sp=2),
+// полноценный объект (самый старый формат).
+function unpackSystemFromSave(s) {
+  if (!s || typeof s !== 'object') return s;
+  if (Array.isArray(s)) {
+    const starType = (typeof s[1] === 'number')
+      ? (PACKED_STAR_TYPES[s[1]] || 'M')
+      : String(s[1] || 'M');
+    const systemType = (typeof s[2] === 'number')
+      ? (PACKED_SYSTEM_TYPES[s[2]] || 'single')
+      : String(s[2] || 'single');
+    const sys = {
+      name: String(s[0] || ''),
+      starType: starType,
+      systemType: systemType,
+      planets: Array.isArray(s[3]) ? s[3].map(unpackPlanetFromSave) : []
+    };
+    const extra = (s[4] && typeof s[4] === 'object') ? s[4] : null;
+    if (extra) {
+      for (const k in extra) sys[k] = extra[k];
     }
-    const copy = {};
-    for (const k in sys) {
-      if (k === 'pl') continue;
-      copy[k] = sys[k];
-    }
-    copy.planets = Array.isArray(sys.pl) ? sys.pl.map(unpackPlanetFromSave) : [];
-    out[i] = copy;
+    return sys;
   }
-  return out;
+  if (!Object.prototype.hasOwnProperty.call(s, 'pl')) return s;
+  const copy = {};
+  for (const k in s) {
+    if (k === 'pl') continue;
+    copy[k] = s[k];
+  }
+  copy.planets = Array.isArray(s.pl) ? s.pl.map(unpackPlanetFromSave) : [];
+  return copy;
 }
 
 function packSavePayload(payload) {
@@ -571,53 +661,139 @@ function packSavePayload(payload) {
   const out = {};
   for (const k in payload) out[k] = payload[k];
   out.sp = SAVE_SYS_PACK;
-  if (Array.isArray(payload.otherSystems)) out.otherSystems = packSystemsForSave(payload.otherSystems);
+  if (Array.isArray(payload.otherSystems)) out.otherSystems = payload.otherSystems.map(packSystemForSave);
   if (Array.isArray(payload.planets)) out.planets = payload.planets.map(packPlanetForSave);
   return out;
 }
 
 function unpackSavePayload(payload) {
   if (!payload || typeof payload !== 'object') return payload;
-  if (Number(payload.sp) !== SAVE_SYS_PACK) return payload;
-  if (Array.isArray(payload.otherSystems)) payload.otherSystems = unpackSystemsFromSave(payload.otherSystems);
+  const sp = Number(payload.sp) || 0;
+  // sp < 2 — самый старый формат (полные объекты), его читаем как есть.
+  if (sp < 2) return payload;
+  if (Array.isArray(payload.otherSystems)) payload.otherSystems = payload.otherSystems.map(unpackSystemFromSave);
   if (Array.isArray(payload.planets)) payload.planets = payload.planets.map(unpackPlanetFromSave);
   delete payload.sp;
   return payload;
 }
 
-// Запись в localStorage с «лестницей» освобождения места: сначала
-// пробуем как есть, потом жертвуем резервной копией, потом логами.
-// Прогресс игрока важнее диагностики.
+// ★ Локальное хранилище — единственная копия прогресса, когда облако
+//   недоступно (а оно регулярно недоступно на телефоне). Поэтому при
+//   QuotaExceeded мы не сдаёмся, а освобождаем место по приоритетам:
+//     • диагностика и кэши — не прогресс;
+//     • старые/чужие ключи этого же origin — только если без этого никак.
+//   Прогресс игрока важнее любой диагностики.
+const SAVE_DISPOSABLE_KEYS = [
+  'accretion_local_backup',
+  'accretion_debug_log_prev_v1',
+  'accretion_debug_log_v1',
+  'accretion_leaderboard_cache',
+  'accretion_reward_baseline',
+  'accretion_cloud_api_ok'
+];
+
+// Полный обзор квоты: сколько занято и какие ключи самые тяжёлые.
+// Нужен и для освобождения места, и для диагностики в логе.
+function localStorageUsageSnapshot() {
+  try {
+    if (!localStorage || typeof localStorage.length !== 'number' || typeof localStorage.key !== 'function') {
+      return null;
+    }
+    let total = 0;
+    const rows = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k == null) continue;
+      const v = localStorage.getItem(k);
+      const size = String(k).length + (v == null ? 0 : String(v).length);
+      total += size;
+      rows.push({ key: String(k), size: size });
+    }
+    rows.sort(function (a, b) { return b.size - a.size; });
+    return { total: total, rows: rows };
+  } catch (e) {
+    return null;
+  }
+}
+
+function removeStorageKeys(keys) {
+  let freed = 0;
+  for (let i = 0; i < keys.length; i++) {
+    try {
+      const v = localStorage.getItem(keys[i]);
+      localStorage.removeItem(keys[i]);
+      if (v != null) freed += String(v).length + String(keys[i]).length;
+    } catch (e) { /* ignore */ }
+  }
+  return freed;
+}
+
+// Освобождает место под сейв. Режим:
+//   'own' — кроме сейва удаляем только ключи accretion_* (наши кэши/логи);
+//   'all' — крайний случай: всё, кроме сейва, от самого тяжёлого.
+// Сам сейв не трогаем никогда: он атомарно заменится только при успешном
+// setItem, поэтому неудачная попытка прогресс не портит.
+function freeStorageForSave(mode) {
+  let freed = removeStorageKeys(SAVE_DISPOSABLE_KEYS);
+  const snap = localStorageUsageSnapshot();
+  if (!snap) return freed;
+  const doomed = [];
+  for (let i = 0; i < snap.rows.length; i++) {
+    const r = snap.rows[i];
+    if (r.key === SAVE_KEY) continue;
+    if (mode !== 'all' && r.key.indexOf('accretion_') !== 0) continue;
+    doomed.push(r.key);
+  }
+  freed += removeStorageKeys(doomed);
+  return freed;
+}
+
 function writeLocalSavePayload(packedPayload) {
   let text;
   try { text = JSON.stringify(packedPayload); }
   catch (e) { return { ok: false, error: e, bytes: 0 }; }
-  // ★ Крупный сейв (галактика на тысячи систем) не оставляем в компании
-  //   дубликата-бэкапа и диагностических логов: вместе они упираются в
-  //   квоту WebView, и основная запись падает. Жертвуем необязательным
-  //   СРАЗУ, до первой попытки — тогда игрок не увидит «не хватает памяти».
+
+  // ★ Крупный сейв сразу освобождаем от логов и бэкапа: их совокупный вес
+  //   (до ~300 тыс. символов) — ровно тот запас, которого не хватает квоте.
   if (text.length > 400000) {
-    try { localStorage.removeItem('accretion_local_backup'); } catch (e) { /* ignore */ }
-    try { localStorage.removeItem('accretion_debug_log_prev_v1'); } catch (e) { /* ignore */ }
-    try { localStorage.removeItem('accretion_debug_log_v1'); } catch (e) { /* ignore */ }
+    removeStorageKeys(SAVE_DISPOSABLE_KEYS);
   }
+
   const attempts = [
-    null,
-    ['accretion_local_backup'],
-    ['accretion_debug_log_prev_v1', 'accretion_debug_log_v1']
+    null, // как есть
+    SAVE_DISPOSABLE_KEYS, // диагностика, бэкап, кэш лидерборда
+    'own', // плюс все прочие accretion_* ключи
+    'all' // плюс вообще всё, кроме сейва
   ];
   let lastErr = null;
   for (let a = 0; a < attempts.length; a++) {
-    if (attempts[a]) {
-      for (let i = 0; i < attempts[a].length; i++) {
-        try { localStorage.removeItem(attempts[a][i]); } catch (e) { /* ignore */ }
-      }
+    const step = attempts[a];
+    if (step === 'own' || step === 'all') {
+      freeStorageForSave(step);
+    } else if (step) {
+      removeStorageKeys(step);
     }
     try {
       localStorage.setItem(SAVE_KEY, text);
       return { ok: true, attempt: a, bytes: text.length };
     } catch (e) { lastErr = e; }
   }
+
+  // ★ Не смогли — пишем в лог реальные цифры, чтобы причина была видна
+  //   в «Настройки → Логи», а не только слово «квота».
+  try {
+    const snap = localStorageUsageSnapshot();
+    if (snap) {
+      const top = snap.rows.slice(0, 6).map(function (r) {
+        return r.key + '=' + Math.round(r.size / 1024) + 'КБ';
+      }).join(', ');
+      console.error('[Save] квота: занято ' + Math.round(snap.total / 1024) + 'КБ, ' +
+        'сейв ' + Math.round(text.length / 1024) + 'КБ, ключи: ' + top);
+    } else {
+      console.error('[Save] квота: сейв ' + Math.round(text.length / 1024) + 'КБ, размер хранилища неизвестен');
+    }
+  } catch (e) { /* ignore */ }
+
   return { ok: false, error: lastErr, bytes: text.length };
 }
 
@@ -672,6 +848,9 @@ function saveGame(opts) {
       // Ночной режим и защита
       nightConfig: S.nightConfig, nightDefenseLevel: S.nightDefenseLevel,
       nightDefenseExpiresAt: S.nightDefenseExpiresAt, shieldUntil: S.shieldUntil,
+      defensePaidMetal: S.defensePaidMetal || 0,
+      defenseTermSource: S.defenseTermSource || '',
+      defenseStateAt: S.defenseStateAt || 0,
       defenseShieldUntil: S.defenseShieldUntil,
       defenseStreak: S.defenseStreak, defenseStreakBest: S.defenseStreakBest,
       defenseStreakLastAt: S.defenseStreakLastAt,
@@ -729,6 +908,7 @@ function saveGame(opts) {
       // Античит и настройки
       anticheat: S.anticheat, sessionStart: S.sessionStart,
       settings: S.settings, lastTick: S.lastTick, gasDensity: S.gasDensity,
+      chestInventory: S.chestInventory || [],
       worldTickAt: S.worldTickAt || 0, worldAttackAccumSec: S.worldAttackAccumSec || 0,
 
       // MISS из missions.js
@@ -741,8 +921,9 @@ function saveGame(opts) {
     // ★ Снимок живого состояния: если localStorage переполнен (iOS WebView,
     //   галактика на тысячи систем), облако всё равно получит свежий S.
     if (typeof window !== 'undefined') window.__lastSaveSnapshot = payload;
-    // ★ Пишем компактную версию (sp=2): объём падает в ~3.5 раза,
-    //   поэтому 2000+ систем влезают в квоту iOS WebView.
+    // ★ Пишем компактную версию (sp=3): планеты и системы — массивами,
+    //   числа с коротким хвостом. Галактика на 10 000 систем занимает
+    //   ~1.2 млн символов вместо ~2.5 млн и влезает в квоту iOS WebView.
     const writeRes = writeLocalSavePayload(packSavePayload(payload));
     if (!writeRes.ok) {
       ok = false;
@@ -750,7 +931,7 @@ function saveGame(opts) {
       if (typeof toast === 'function' &&
           (!window.__saveQuotaToastAt || Date.now() - window.__saveQuotaToastAt > 300000)) {
         window.__saveQuotaToastAt = Date.now();
-        toast('⚠️ Прогресс не сохраняется', 'Памяти приложения не хватает. Закройте лишние вкладки и перезайдите в игру.');
+        toast('⚠️ Прогресс не сохраняется', 'Сейв не влезает в память приложения. Закройте и заново откройте игру — новый формат сейва компактнее и запишется.');
       }
     } else if (writeRes.attempt > 0) {
       console.warn('[Save] сейв записан после освобождения места (попытка ' + writeRes.attempt + '), ' + writeRes.bytes + ' символов');
@@ -782,7 +963,8 @@ function loadGame(localDataOverride) {
       if (!raw) return;
       data = JSON.parse(raw);
     }
-    // ★ Разворачиваем компактный формат (sp=2) обратно в обычные объекты.
+    // ★ Разворачиваем компактный формат (sp=2 и sp=3) обратно в объекты.
+    //   Дальше по коду системы и планеты — обычные объекты, как раньше.
     if (data && typeof data === 'object') data = unpackSavePayload(data);
     Object.assign(S, data);
 
@@ -865,7 +1047,7 @@ function loadGame(localDataOverride) {
     if (!S.storageLevels) S.storageLevels = { dust: 1, energy: 1, civ: 1 };
     if (!S.storageProgress) S.storageProgress = { dust: 0, energy: 0, civ: 0 };
     if (!S.boosters) S.boosters = { incomeUntil: 0 };
-
+    S.chestInventory = normalizeChestInventory(S.chestInventory);
     // ─── 2. Вторжения ───
     if (!Array.isArray(S.invasions)) S.invasions = [];
     if (typeof S.lastEventAt !== 'number') S.lastEventAt = 0;
@@ -1033,8 +1215,23 @@ function loadGame(localDataOverride) {
       S.nightConfig = { mode: 'balanced', defenseEnabled: true, cometHours: 0, expeditionPercent: 0 };
     }
     if (typeof S.nightConfig.mode !== 'string') S.nightConfig.mode = 'balanced';
-    // ★ Тумблер ВКЛ/ВЫКЛ убран: обороной управляют уровень и срок.
-    S.nightConfig.defenseEnabled = true;
+    // ★ ВКЛ/ВЫКЛ вернулся: выбор игрока уважаем (false — ручной стоп),
+    //   но мусор/старые сейвы без флага считаем «включено».
+    if (S.nightConfig.defenseEnabled !== true && S.nightConfig.defenseEnabled !== false) {
+      S.nightConfig.defenseEnabled = true;
+    }
+    // ★ Оплаченный срок не может быть «выключен» флагом: иначе игрок терял бы
+    //   оплаченную оборону из-за старого/битого поля в сейве.
+    if ((Number(S.nightDefenseExpiresAt) || 0) > Date.now() && (Number(S.nightDefenseLevel) || 0) > 0) {
+      S.nightConfig.defenseEnabled = true;
+    }
+    if (typeof S.defensePaidMetal !== 'number' || !isFinite(S.defensePaidMetal) || S.defensePaidMetal < 0) {
+      S.defensePaidMetal = 0;
+    }
+    if (typeof S.defenseTermSource !== 'string') S.defenseTermSource = '';
+    if (typeof S.defenseStateAt !== 'number' || !isFinite(S.defenseStateAt) || S.defenseStateAt < 0) {
+      S.defenseStateAt = 0;
+    }
     if (typeof S.nightConfig.cometHours !== 'number') S.nightConfig.cometHours = 0;
     if (typeof S.nightConfig.expeditionPercent !== 'number') S.nightConfig.expeditionPercent = 0;
     if (typeof S.nightDefenseLevel !== 'number') S.nightDefenseLevel = 0;

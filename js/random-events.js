@@ -275,6 +275,13 @@ function reApplyReward(reward) {
   if (reward.defenseHours) {
     S.nightDefenseLevel = Math.max(3, Number(S.nightDefenseLevel) || 0);
     S.nightDefenseExpiresAt = Math.max(S.nightDefenseExpiresAt || 0, Date.now() + reward.defenseHours * 3600 * 1000);
+    // ★ Бесплатная (событийная) оборона: метка источника и состояния, чтобы
+    //   ВЫКЛ не возвращал металл за то, что не покупалось.
+    S.defensePaidMetal = 0;
+    S.defenseTermSource = 'reward';
+    S.defenseStateAt = Date.now();
+    if (!S.nightConfig) S.nightConfig = { mode: 'balanced', cometHours: 0, expeditionPercent: 0 };
+    S.nightConfig.defenseEnabled = true;
     parts.push('🛡 оборона');
   }
   if (reward.trophy && typeof tryRollTrophy === 'function') {

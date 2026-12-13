@@ -385,6 +385,7 @@
     hideAt: 0,
     hiddenUntil: 0,
     pulseEl: null,
+    pulseUntil: 0,
     lastStepId: null,
     saveTimer: null,
     completedToast: false,
@@ -590,11 +591,20 @@
   }
 
   // ─── Подсветка ──────────────────────────────────────────────
-  function pulse(target) {
+  // ★ keepMs — сколько ещё держать пульс после скрытия плашки (кнопка
+  //   «Где это?»). Без него подсветка снимается вместе с подсказкой:
+  //   раньше класс .tutorial-pulse висел на кнопке до следующего шага и
+  //   мигал бесконечно после закрытия подсказки.
+  function clearPulse() {
     if (mem.pulseEl) {
       try { mem.pulseEl.classList.remove('tutorial-pulse'); } catch (e) { /* ignore */ }
       mem.pulseEl = null;
     }
+    mem.pulseUntil = 0;
+  }
+
+  function pulse(target, keepMs) {
+    clearPulse();
     if (!target) return;
     var el = null;
     try { el = document.querySelector(target); } catch (e) { el = null; }
@@ -603,6 +613,7 @@
     if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0)) return;
     el.classList.add('tutorial-pulse');
     mem.pulseEl = el;
+    if (keepMs > 0) mem.pulseUntil = now() + keepMs;
   }
 
   function isOverlayBlocked() {
@@ -625,7 +636,7 @@
       var el = null;
       try { el = document.querySelector(st.target); } catch (e) { el = null; }
       if (el) {
-        pulse(st.target);
+        pulse(st.target, 15000);
         if (typeof toast === 'function') toast('Подсказка', 'Смотри на подсвеченный элемент');
         return true;
       }
@@ -639,8 +650,8 @@
     ensureState();
     var el = document.getElementById('tutorialOverlay');
     if (!el) return;
-    if (!S || !S.tut || S.tut.off) { hideBubble(el); return; }
-    if (isOverlayBlocked()) { hideBubble(el); return; }
+    if (!S || !S.tut || S.tut.off) { clearPulse(); hideBubble(el); return; }
+    if (isOverlayBlocked()) { clearPulse(); hideBubble(el); return; }
 
     var t = now();
 
@@ -656,7 +667,7 @@
     var st = focusStep || resolveStep();
     if (!st) {
       hideBubble(el);
-      pulse(null);
+      clearPulse();
       mem.key = '';
       if (!mem.completedToast && doneCount() >= STEPS.length) {
         mem.completedToast = true;
@@ -769,6 +780,7 @@
       mem.focusId = null;
       mem.key = '';
       mem.hiddenUntil = 0;
+      mem.pulseUntil = 0;
       hideBubble(document.getElementById('tutorialOverlay'));
       return;
     }
@@ -781,16 +793,22 @@
       mem.hiddenUntil = now() + 60000;
       mem.key = '';
     }
+    mem.pulseUntil = 0;
     hideBubble(document.getElementById('tutorialOverlay'));
   }
 
-  function hideBubble(el) {
+  function hideBubble(el, keepPulse) {
     if (!el) el = document.getElementById('tutorialOverlay');
     if (!el) return;
     var b = el.querySelector('.tut-bubble');
     if (b) b.classList.add('tutorial-hide');
     el.style.display = 'none';
     if (el.innerHTML && !b) el.innerHTML = '';
+    // ★ Подсветка живёт ровно столько, сколько нужно подсказке. Раньше
+    //   класс .tutorial-pulse оставался на кнопке после закрытия плашки
+    //   и она мигала бесконечно. Окно pulseUntil оставляем только для
+    //   «Где это?» — там пульс нужен, пока игрок ищет элемент.
+    if (!keepPulse && !(mem.pulseUntil > now())) clearPulse();
   }
 
   // ─── Панель «Обучение» ──────────────────────────────────────

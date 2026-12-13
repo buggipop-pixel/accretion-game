@@ -1493,10 +1493,11 @@
           + '</div>'
 
           + '<div class="card"><h3>Выдать вручную</h3>'
+          + '<p class="note" style="margin:0 0 8px;">Инвентарь сундуков: неоткрытых ' + esc(String((Array.isArray(d.chestInventory) ? d.chestInventory : []).filter(function(c) { return c && !c.opened; }).length)) + ' из ' + esc(String((Array.isArray(d.chestInventory) ? d.chestInventory : []).length)) + '. Открывает сам игрок в «⚙ → Магазин → Инвентарь сундуков».</p>'
           + '<div class="inline-actions">'
           + '<button class="btn-warning btn-sm" data-act="grant-shield">🛡 Щит 24 ч</button>'
           + '<button class="btn-warning btn-sm" data-act="grant-booster">⚡ Бустер 2 ч</button>'
-          + '<button class="btn-warning btn-sm" data-act="grant-chest">🎁 Сундук (случайный Прайм)</button>'
+          + '<button class="btn-warning btn-sm" data-act="grant-chest">🎁 Сундук в инвентарь</button>'
           + '</div>'
           + '<p class="note" style="margin:8px 0 0;">Щит и бустер дополнительно пишутся в серверные права, иначе /api/load обрежет их.</p>'
           + '</div>';
@@ -2182,35 +2183,22 @@
 
     async function giveChest() {
       if (!cur) return;
-      if (!confirm('Выдать сундук? Выпадет случайный Прайм-объект (или слияние).')) return;
+      if (!confirm('Выдать сундук в инвентарь игрока? Награда выпадет случайно, но откроется только когда игрок сам нажмёт «Открыть».')) return;
       const d = cur.data;
       const key = pickChestKey();
-      const nextKey = CHEST_UPGRADES[key] || null;
-
-      // 1) Такой объект уже в домашней системе — слияние.
-      if (d.primeSystem && d.primeSystem.objectKey === key) {
-        if (!nextKey) { toast('Выпал «' + PRIME_OBJECTS[key].name + '»', 'улучшать некуда', true); return; }
-        await saveField('primeSystem', upgradePrimeData(d.primeSystem, nextKey), 'улучшен до ' + PRIME_OBJECTS[nextKey].name);
-        return;
-      }
-      // 2) Такой объект есть в другой системе — слияние там.
-      const systems = (Array.isArray(d.otherSystems) ? d.otherSystems.slice() : []);
-      for (let i = 1; i < systems.length; i++) {
-        const sys = systems[i];
-        if (sys && sys.primeData && sys.primeData.objectKey === key && nextKey) {
-          systems[i] = Object.assign({}, sys, { primeData: upgradePrimeData(sys.primeData, nextKey) });
-          await saveField('otherSystems', systems, 'улучшен Прайм в системе «' + (sys.name || i) + '»');
-          return;
-        }
-      }
-      // 3) Новый Прайм — создаём идеальную систему.
-      while (systems.length < 1) systems.push(null);
-      systems.push(makePerfectPrimeSystem(makePrimeData(key)));
-      await patch({
-        otherSystems: systems,
-        systems: num(d.systems, 1) + 1,
-        totalSystemsCreated: num(d.totalSystemsCreated, 1) + 1
-      }, 'выпал «' + PRIME_OBJECTS[key].name + '» — создана система');
+      const list = Array.isArray(d.chestInventory) ? d.chestInventory.slice() : [];
+      list.push({
+        id: 'ch_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8),
+        rewardKey: key,
+        source: 'admin',
+        grantedAt: Date.now(),
+        opened: false,
+        openedAt: 0
+      });
+      // ★ Сундук больше НЕ открывается сразу при выдаче: игрок увидит его
+      //   в «⚙ → Магазин → Инвентарь сундуков» и откроет сам.
+      await saveField('chestInventory', list,
+        'сундук в инвентаре: «' + PRIME_OBJECTS[key].name + '»');
     }
 
     // ─── Транзакции Stars ──────────────────────────────────────

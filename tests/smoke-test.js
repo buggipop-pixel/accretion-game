@@ -508,6 +508,95 @@ try {
   console.error('   away-catchup: ' + e.message);
   assert('Офлайн-возврат: cloudsave просит живой тик мира без peek', false);
 }
+// Тест 10: ребаланс цены улучшения хранилища
+// На нулевом доходе цена теперь растёт с уровнем (раньше все 6 уровней
+// стоили одинаковые 100k и ветка выкупалась «за копейки»).
+try {
+  const storageCfg = context.STORAGE_CFG;
+  const cost = context.storageUpgradeCost;
+  const saveStage = context.S.stage;
+  const savePlanets = context.S.planets;
+  context.S.stage = 'cloud';
+  context.S.planets = [];
+  const c1 = cost('dust', 1);
+  const c2 = cost('dust', 2);
+  const c6 = cost('dust', 6);
+  assert('Хранилище: цена растёт с уровнем', c2 > c1 && c6 > c2);
+  assert('Хранилище: 1→2 стоит базовый пол', c1 === Number(storageCfg.upgradeFloor));
+  assert('Хранилище: вся ветка дороже 1 млн на нулевом доходе', (c1 + c2 + c6) > 1000000);
+  // ★ Каждая ветка платится своим ресурсом, а не только пылью.
+  const e1 = cost('energy', 1);
+  const e2 = cost('energy', 2);
+  const civ1 = cost('civ', 1);
+  const civ2 = cost('civ', 2);
+  assert('Хранилище: энергия платится энергией (свой пол)', e1 === Number(storageCfg.upgradeFloorEnergy));
+  assert('Хранилище: цив платится цивилизацией (свой пол)', civ1 === Number(storageCfg.upgradeFloorCiv));
+  assert('Хранилище: полы растут с уровнем', e2 > e1 && civ2 > civ1);
+  assert('Хранилище: полы в своих единицах, а не в пыли', e1 < c1 && civ1 < e1);
+  context.S.stage = 'system';
+  const withIncome = cost('dust', 1);
+  assert('Хранилище: с доходом цена = часы добычи', withIncome > c1 * 10);
+  assert('Хранилище: цена на 6→7 выше, чем на 1→2', cost('dust', 6) > cost('dust', 1));
+  context.S.stage = saveStage;
+  context.S.planets = savePlanets;
+} catch (e) {
+  console.error('   storage-cost: ' + e.message);
+  assert('Хранилище: ребаланс цены', false);
+}
+
+// Тест 11: инвентарь сундуков — нормализация и облачное слияние
+try {
+  const norm = context.normalizeChestInventory;
+  const merge = context.mergeChestInventory;
+  assert('Инвентарь: normalizeChestInventory есть', typeof norm === 'function');
+  assert('Инвентарь: mergeChestInventory есть', typeof merge === 'function');
+  const list = norm([
+    { id: 'a', rewardKey: 'blackHole', source: 'admin', opened: false },
+    { id: 'a', rewardKey: 'blackHole', opened: true },
+    { id: 'b', rewardKey: '__evil__' },
+    'junk', null,
+    { id: 'c', rewardKey: 'pulsar', opened: true, openedAt: 123 },
+  ]);
+  assert('Инвентарь: валидные записи сохранены', list.length === 3);
+  assert('Инвентарь: неизвестный лут отброшен', !list.some(function (c) { return c.rewardKey === '__evil__'; }));
+  assert('Инвентарь: дубли id разведены', new Set(list.map(function (c) { return c.id; })).size === list.length);
+  const merged = merge(
+    [{ id: 'x', rewardKey: 'blackHole', opened: true, openedAt: 100, source: 'admin', grantedAt: 1 }],
+    [
+      { id: 'x', rewardKey: 'blackHole', opened: false, openedAt: 0, source: 'admin', grantedAt: 1 },
+      { id: 'y', rewardKey: 'pulsar', opened: false, source: 'admin', grantedAt: 2 },
+    ]
+  );
+  assert('Инвентарь: облако не воскрешает открытый сундук', merged.filter(function (c) { return c.id === 'x'; })[0].opened === true);
+  assert('Инвентарь: новые сундуки из облака добавляются', merged.some(function (c) { return c.id === 'y'; }));
+} catch (e) {
+  console.error('   chest-inventory: ' + e.message);
+  assert('Инвентарь сундуков: нормализация и слияние', false);
+}
+
+// Тест 12: статические регрессии из аудита
+// - газ больше не восстанавливается при перезагрузке;
+// - пульс подсказки снимается вместе с плашкой;
+// - интерфейс масштабируется от разрешения.
+try {
+  const physCode = fs.readFileSync(path.join(__dirname, '..', 'js/physics.js'), 'utf8');
+  const tutCode = fs.readFileSync(path.join(__dirname, '..', 'js/tutorial.js'), 'utf8');
+  const cssCode = fs.readFileSync(path.join(__dirname, '..', 'style.css'), 'utf8');
+  const mainCode = fs.readFileSync(path.join(__dirname, '..', 'js/main.js'), 'utf8');
+  const planetsCode = fs.readFileSync(path.join(__dirname, '..', 'js/planets.js'), 'utf8');
+  const ecoCode = fs.readFileSync(path.join(__dirname, '..', 'js/economy.js'), 'utf8');
+  assert('Журнал: столкновения и слияния планет логируются', /planet_collision/.test(planetsCode) && /planet_merge/.test(planetsCode));
+  assert('Хранилище: своя валюта для каждой ветки', /res === 'energy'/.test(ecoCode) && /upgradeFloorEnergy/.test(ecoCode));
+  assert('Газ: остаток читается из сейва', /_savedGasDensity\(\)/.test(physCode) && /S\.gasDensity/.test(physCode));
+  assert('Газ: плотность базируется на сохранённом значении', /GAS\.base/.test(physCode));
+  assert('Подсказка: пульс снимается при скрытии', /function clearPulse\(\)/.test(tutCode) && /clearPulse\(\)/.test(tutCode));
+  assert('Подсказка: «Где это?» держит пульс ограниченное время', /pulse\(st\.target, 15000\)/.test(tutCode));
+  assert('UI: HUD и оверлеи масштабируются через --ui-scale', /zoom:\s*var\(--ui-scale\)/.test(cssCode) && /body > :not\(#app\)/.test(cssCode));
+  assert('UI: масштаб считается от разрешения', /function computeUiScale\(\)/.test(mainCode) && /--ui-scale/.test(mainCode));
+} catch (e) {
+  console.error('   audit-regressions: ' + e.message);
+  assert('Статические регрессии из аудита', false);
+}
 
 console.log('========================================');
 console.log(`ИТОГО: Пройдено ${passed}, Провалено ${failed}`);

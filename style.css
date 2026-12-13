@@ -2489,10 +2489,35 @@ body.tg-fullscreen #app { max-width: none; }
   border: 1px solid rgba(255, 94, 94, 0.45);
   background: rgba(48, 12, 20, 0.62);
 }
+/* ★ Чип неоткрытых сундуков: кликабельный, в отличие от чипов-статусов. */
+.chest-chip {
+  flex: 0 0 auto;
+  align-self: stretch;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #ffe9a8;
+  border: 1px solid rgba(255, 204, 85, 0.55);
+  background: rgba(48, 34, 8, 0.72);
+  border-radius: 9px;
+  padding: 4px 10px;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  animation: chestChipPulse 2.2s ease-in-out infinite;
+}
+@keyframes chestChipPulse {
+  0%, 100% { box-shadow: 0 0 0 rgba(255, 204, 85, 0); }
+  50% { box-shadow: 0 0 12px rgba(255, 204, 85, 0.45); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chest-chip { animation: none; }
+}
 @media (max-width: 420px) {
   .galaxy-caption,
   .defense-chip,
-  .neglect-chip { font-size: 8.5px; padding: 3px 8px; }
+  .neglect-chip,
+  .chest-chip { font-size: 8.5px; padding: 3px 8px; }
   .hud-left-stack { top: calc(var(--hud-safe-top) + var(--hud-top-extra) + 80px); gap: 4px; }
 }
 
@@ -2681,4 +2706,33 @@ body.tg-fullscreen #app { max-width: none; }
   .tut-bubble { max-width: calc(100vw - 20px); }
   .tut-panel { max-height: 92vh; border-radius: 16px; }
   .tut-panel-foot .tut-btn { flex: 1 1 40%; }
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   АДАПТИВНЫЙ МАСШТАБ ИНТЕРФЕЙСА
+   js/main.js считает --ui-scale от текущего разрешения (390×700 —
+   референс) и пишет его в :root. Масштабируются ТОЛЬКО DOM-слои:
+   .hud и все модалки/оверлеи (прямые дети body). Канвас не трогаем:
+   у него своя dpr-отрисовка, и координаты тапов/жестов не меняются.
+   zoom (а не transform) выбран потому, что он пересчитывает layout
+   и выделение, а не только рисует поверх.
+   ═══════════════════════════════════════════════════════════════ */
+:root { --ui-scale: 1; }
+
+.hud {
+  zoom: var(--ui-scale);
+}
+
+/* Модалки, туториал, лор, рулетка и прочие оверлеи живут прямыми
+   детьми body — масштабируем их все одним правилом. */
+body > :not(#app):not(script):not(style):not(link) {
+  zoom: var(--ui-scale);
+}
+
+/* В полноширинном режиме модалки тянутся на весь экран: при zoom они
+   остаются по центру, но карточка не должна вылезать за узкую колонку. */
+@media (min-width: 900px) {
+  .modal-card {
+    max-width: 460px;
+  }
 }

@@ -360,13 +360,29 @@ function readLocalSave() {
   }
 }
 
-// ★ Жёсткий потолок локального сейва. 2000+ систем в компактном формате —
-// ~0.5 млн символов, поэтому 4 млн — запас на экстремальную галактику и
-// защита от «раздутого» сейва, который точно не влезет в квоту iOS WebView.
+// ★ Жёсткий потолок локального сейва. Система в формате sp=3 — ~120
+// символов, т.е. 4 млн — это запас на экстремальную галактику и защита
+// от «раздутого» сейва, который точно не влезет в квоту iOS WebView.
 const CLOUD_LOCAL_SAVE_MAX_CHARS = 4 * 1024 * 1024;
 
 function writeLocalSave(data) {
-  // ★ Тот же компактный формат, что и в state.js (sp=2): экономит квоту iOS WebView.
+  // ★ Единая точка записи: state.js умеет освобождать квоту по приоритетам
+  //   (логи → кэши → чужие ключи), а этот модуль пишет через него же,
+  //   чтобы две копии одной логики не расходились.
+  if (typeof writeLocalSavePayload === 'function') {
+    const res = writeLocalSavePayload(data);
+    if (res && res.ok) {
+      if (res.attempt > 0) {
+        console.warn('[cloudsave] сейв записан после освобождения места (' + res.bytes + ' символов)');
+      }
+      return true;
+    }
+    console.warn('[cloudsave] не удалось записать локальный сейв (' +
+      ((res && res.bytes) || 0) + ' символов):', res && res.error);
+    return false;
+  }
+
+  // Запасной путь, если state.js по какой-то причине не загрузился.
   let text;
   try {
     const packed = (typeof packSavePayload === 'function') ? packSavePayload(data) : data;
@@ -374,42 +390,21 @@ function writeLocalSave(data) {
   } catch (e) {
     return false;
   }
-
   if (text.length > CLOUD_LOCAL_SAVE_MAX_CHARS) {
-    // Не отказываемся от записи (потеря прогресса хуже), но заранее
-    // освобождаем место и пишем в лог реальный размер.
     console.warn('[cloudsave] сейв больше потолка localStorage: ' +
       text.length + ' > ' + CLOUD_LOCAL_SAVE_MAX_CHARS + ' символов');
   }
-
-  function tryWrite() {
-    localStorage.setItem(getSaveKey(), text);
-  }
-
-  function freeEmergencySpace() {
-    // ★ Квота WebView (iOS ~5 МБ): жертвуем бэкап и тяжёлые логи.
-    //   Это НЕ часть сейва — прогресс не страдает.
-    try { localStorage.removeItem(CLOUD_BACKUP_KEY); } catch (e) { /* ignore */ }
-    try { localStorage.removeItem('accretion_debug_log_v1'); } catch (e) { /* ignore */ }
-    try { localStorage.removeItem('accretion_debug_log_prev_v1'); } catch (e) { /* ignore */ }
-  }
-
-  if (text.length > CLOUD_LOCAL_SAVE_MAX_CHARS) freeEmergencySpace();
-
   try {
-    tryWrite();
+    localStorage.setItem(getSaveKey(), text);
     return true;
   } catch (e) {
+    try { localStorage.removeItem(CLOUD_BACKUP_KEY); } catch (e2) { /* ignore */ }
     try {
-      freeEmergencySpace();
-      tryWrite();
-      console.warn('[cloudsave] сейв записан после освобождения места');
+      localStorage.setItem(getSaveKey(), text);
       return true;
-    } catch (e2) {
-      // ★ Старое значение в localStorage осталось нетронутым: setItem
-      //   атомарен даже при QuotaExceededError, поэтому сейв не повреждён.
+    } catch (e3) {
       console.warn('[cloudsave] не удалось записать локальный сейв (' +
-        text.length + ' символов):', (e2 && e2.message) || e2);
+        text.length + ' символов):', (e3 && e3.message) || e3);
       return false;
     }
   }
@@ -709,6 +704,47 @@ function ownedArrayUnion(localArr, cloudArr, keyFn) {
   return out;
 }
 
+// ★ Инвентарь сундуков: объединение по id, где «открыт» сильнее.
+//   Без этого открытый на телефоне сундук возвращался из облака и его
+//   можно было открыть второй раз (дубль Прайм-системы).
+//   Открытые записи не удаляем — только помечаем opened:true.
+function mergeChestInventory(localArr, cloudArr) {
+  const out = [];
+  const seen = Object.create(null);
+  const add = function (list, isLocal) {
+    if (!Array.isArray(list)) return;
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      if (!item || typeof item !== 'object') continue;
+      const id = String(item.id || '');
+      if (!id) continue;
+      const prev = seen[id];
+      if (!prev) {
+        const copy = {
+          id: id,
+          rewardKey: String(item.rewardKey || ''),
+          source: String(item.source || 'admin'),
+          grantedAt: ownedNum(item.grantedAt),
+          opened: !!item.opened,
+          openedAt: ownedNum(item.openedAt),
+        };
+        seen[id] = copy;
+        out.push(copy);
+      } else {
+        // «Открыт» побеждает в любую сторону; дата открытия — более ранняя/поздняя?
+        // Берём самую раннюю ненулевую, чтобы отметка не «переезжала».
+        if (item.opened) prev.opened = true;
+        const at = ownedNum(item.openedAt);
+        if (at > 0 && (!prev.openedAt || at < prev.openedAt)) prev.openedAt = at;
+        if (!prev.rewardKey && item.rewardKey) prev.rewardKey = String(item.rewardKey);
+      }
+    }
+  };
+  add(localArr, true);
+  add(cloudArr, false);
+  return out;
+}
+
 function mergeOwnedProgress(local, cloud) {
   if (!cloud || typeof cloud !== 'object') return cloud;
   if (!local || typeof local !== 'object') return cloud;
@@ -735,6 +771,12 @@ function mergeOwnedProgress(local, cloud) {
       'systems', 'totalSystemsCreated', 'systemCostFloor',
       'boosterDay', 'prestigeLevel', 'galaxies',
     ];
+    // ★ Оплаченные/заработанные щиты не должны откатываться старым облаком.
+    //   Вспышка их не сжигает (prestige.js их сохраняет), поэтому max берём
+    //   даже на границе престижа.
+    out.shieldUntil = ownedNumberMax(local.shieldUntil, cloud.shieldUntil);
+    out.defenseShieldUntil = ownedNumberMax(local.defenseShieldUntil, cloud.defenseShieldUntil);
+
     for (let i = 0; i < maxFields.length; i++) {
       const f = maxFields[i];
       if (prestigeBoundary) continue; // сброшенное Вспышкой берём из облака
@@ -747,6 +789,28 @@ function mergeOwnedProgress(local, cloud) {
       out[f] = ownedNumberMax(lv, cv);
     }
 
+    // ★ Автоборона: у покупки и у ручного «ВЫКЛ» есть метка defenseStateAt.
+    //   Без этого max() воскрешал бы выключенную оборону из облака —
+    //   игрок получал бы 70% возврата и сохранял активный срок (эксплойт).
+    //   Свежая сторона побеждает ЦЕЛИКОМ, включая нулевой срок.
+    if (!prestigeBoundary) {
+      const lAt = Number(local.defenseStateAt) || 0;
+      const cAt = Number(cloud.defenseStateAt) || 0;
+      if (lAt > cAt) {
+        out.nightDefenseLevel = ownedNum(local.nightDefenseLevel);
+        out.nightDefenseExpiresAt = ownedNum(local.nightDefenseExpiresAt);
+        out.defensePaidMetal = ownedNum(local.defensePaidMetal);
+        out.defenseTermSource = String(local.defenseTermSource || '');
+        out.defenseStateAt = lAt;
+      } else if (cAt > lAt) {
+        out.nightDefenseLevel = ownedNum(cloud.nightDefenseLevel);
+        out.nightDefenseExpiresAt = ownedNum(cloud.nightDefenseExpiresAt);
+        out.defensePaidMetal = ownedNum(cloud.defensePaidMetal);
+        out.defenseTermSource = String(cloud.defenseTermSource || '');
+        out.defenseStateAt = cAt;
+      }
+    }
+
     // 2. Словари уровней/кораблей: максимум по каждому ключу.
     const counterFields = ['fleet', 'storageLevels', 'techLevels'];
     for (let i = 0; i < counterFields.length; i++) {
@@ -754,6 +818,38 @@ function mergeOwnedProgress(local, cloud) {
       if (prestigeBoundary && f === 'fleet') continue; // флот сброшен Вспышкой
       if (local[f] === undefined && cloud[f] === undefined) continue;
       out[f] = ownedCountersMax(local[f], cloud[f]);
+    }
+
+    // 2b. Инвентарь сундуков — оплаченные/выданные администратором предметы.
+    //      Объединяем даже на границе Вспышки: престиж их не сжигает.
+    if (local.chestInventory !== undefined || cloud.chestInventory !== undefined) {
+      out.chestInventory = mergeChestInventory(local.chestInventory, cloud.chestInventory);
+    }
+
+    // 2c. Частично вложенное в улучшении хранилища и в магазине систем —
+    //      терять нельзя. Раньше storageProgress/systemShopProgress не
+    //      сливались: после перезахода облако возвращало «вложения в ноль»,
+    //      и игрок видел, что улучшение хранилища откатилось. Уровни уже
+    //      слиты выше, поэтому для progress берём сторону с большим уровнем,
+    //      а при равных — максимум вложенного.
+    if (local.storageProgress !== undefined || cloud.storageProgress !== undefined) {
+      const lvL = (local.storageLevels && typeof local.storageLevels === 'object') ? local.storageLevels : {};
+      const lvC = (cloud.storageLevels && typeof cloud.storageLevels === 'object') ? cloud.storageLevels : {};
+      const lp = (local.storageProgress && typeof local.storageProgress === 'object') ? local.storageProgress : {};
+      const cp = (cloud.storageProgress && typeof cloud.storageProgress === 'object') ? cloud.storageProgress : {};
+      const merged = {};
+      const keys = ['dust', 'energy', 'civ'];
+      for (let i = 0; i < keys.length; i++) {
+        const res = keys[i];
+        const ll = Number(lvL[res]) || 1;
+        const cl = Number(lvC[res]) || 1;
+        merged[res] = (ll > cl) ? ownedNum(lp[res])
+          : (cl > ll ? ownedNum(cp[res]) : ownedNumberMax(lp[res], cp[res]));
+      }
+      out.storageProgress = merged;
+    }
+    if (local.systemShopProgress !== undefined || cloud.systemShopProgress !== undefined) {
+      out.systemShopProgress = ownedCountersMax(local.systemShopProgress, cloud.systemShopProgress);
     }
 
     // 3. Бустер. В режиме серверного кошелька единственный источник —

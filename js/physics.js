@@ -57,17 +57,40 @@ function safronovAccretion(planet) {
 }
 
 // ─── Миграция I типа ────────────────────────────────────────────
-const GAS = { tau: 300, initTime: null };
+// ★ Газ живёт во времени, но его остаток сохраняется в сейве (S.gasDensity).
+//   Раньше таймер стартовал от performance.now() при каждой загрузке,
+//   поэтому перезагрузка страницы возвращала 100% газа — игрок мог
+//   рефрешем бесконечно продлевать миграцию планет.
+//   base — плотность на момент открытия/сброса, initTime — точка отсчёта.
+const GAS = { tau: 300, initTime: null, base: 1 };
 
-function initGas() { GAS.initTime = performance.now() / 1000; }
+function _savedGasDensity() {
+  try {
+    if (typeof S === 'undefined' || !S) return null;
+    const v = Number(S.gasDensity);
+    return isFinite(v) ? Math.min(1, Math.max(0, v)) : null;
+  } catch (e) { return null; }
+}
+
+function initGas() {
+  GAS.initTime = performance.now() / 1000;
+  const saved = _savedGasDensity();
+  GAS.base = (saved === null) ? 1 : saved;
+}
 
 function gasDensity() {
   if (GAS.initTime === null) initGas();
   const t = performance.now() / 1000 - GAS.initTime;
-  return Math.exp(-t / GAS.tau);
+  const d = GAS.base * Math.exp(-t / GAS.tau);
+  return isFinite(d) ? Math.min(1, Math.max(0, d)) : 0;
 }
 
-function gasPercent() { return Math.round(gasDensity() * 100); }
+function gasPercent() {
+  const pct = Math.round(gasDensity() * 100);
+  // Держим поле сейва свежим: его читает initGas после перезагрузки.
+  try { if (typeof S !== 'undefined' && S) S.gasDensity = gasDensity(); } catch (e) { /* ignore */ }
+  return pct;
+}
 
 function migrationRate(planet) {
   const r = planet.orbitR || 100;
@@ -77,7 +100,11 @@ function migrationRate(planet) {
   return -0.4 * gas * 10000 / (r * r);
 }
 
-function resetGas() { GAS.initTime = performance.now() / 1000; }
+function resetGas() {
+  GAS.initTime = performance.now() / 1000;
+  GAS.base = 1;
+  try { if (typeof S !== 'undefined' && S) S.gasDensity = 1; } catch (e) { /* ignore */ }
+}
 
 window.tempAt = tempAt;
 window.zoneAt = zoneAt;

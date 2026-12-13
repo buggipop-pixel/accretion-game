@@ -178,6 +178,17 @@
   }
 
   // ── 6. Публичный API ─────────────────────────────────────────
+  // ★ initData/hash — это подпись сессии Telegram: по ней можно выдать
+  //   себя за игрока. Файл лога уходит в чат разработчику, поэтому такие
+  //   значения вырезаем ещё до экспорта.
+  function redactSensitive(text) {
+    return String(text)
+      .replace(/(tgWebAppData=)[^&\s)]+/gi, '$1<скрыто>')
+      .replace(/(initData=)[^&\s)]+/gi, '$1<скрыто>')
+      .replace(/("initData"\s*:\s*")[^"]+(")/gi, '$1<скрыто>$2')
+      .replace(/([?&]hash=)[A-Za-z0-9_-]+/gi, '$1<скрыто>');
+  }
+
   function getCombinedLog() {
     persist();
     let cur = '';
@@ -185,8 +196,20 @@
     try { cur = localStorage.getItem(LOG_KEY) || ''; } catch (e) { cur = ''; }
     try { prev = localStorage.getItem(PREV_KEY) || ''; } catch (e) { prev = ''; }
     if (!cur) cur = buf.join('\n');
-    return '===== ТЕКУЩАЯ СЕССИЯ =====\n' + cur +
-      '\n\n===== ПРЕДЫДУЩАЯ СЕССИЯ =====\n' + (prev || '(нет)');
+    const header = 'Accretion — диагностический лог\n' +
+      'Версия: ' + ((typeof GAME_VERSION === 'string') ? GAME_VERSION + ' (' + GAME_BUILD + ')' : '?') + '\n' +
+      'Собран: ' + iso() + '\n' +
+      'Сейв в хранилище: ' + (function () {
+        try { return (localStorage.getItem((typeof getSaveKey === 'function') ? getSaveKey() : 'accretion_v17') || '').length + ' символов'; }
+        catch (e) { return '?'; }
+      })() + '\n';
+    return redactSensitive(header +
+      '\n===== ТЕКУЩАЯ СЕССИЯ =====\n' + cur +
+      '\n\n===== ПРЕДЫДУЩАЯ СЕССИЯ =====\n' + (prev || '(нет)'));
+  }
+
+  function logFileName() {
+    return 'accretion-log-' + iso().replace(/[:.]/g, '-') + '.txt';
   }
 
   function copyLog() {
@@ -208,17 +231,78 @@
     } else { fallback(); }
   }
 
-  function downloadLog() {
+  // ★ На iPhone/Telegram WebView ссылка «download» ничего не сохраняет:
+  //   загрузки там просто нет. Единственный реальный способ получить .txt
+  //   — системное меню «Поделиться» (файл можно отправить в чат или
+  //   сохранить в «Файлы»). Порядок: файл → текст → скачивание → буфер.
+  function isAppleWebView() {
+    try {
+      const ua = String(navigator.userAgent || '');
+      return /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1);
+    } catch (e) { return false; }
+  }
+
+  function makeLogFile(text) {
+    try {
+      if (typeof File !== 'function') return null;
+      return new File([text], logFileName(), { type: 'text/plain' });
+    } catch (e) { return null; }
+  }
+
+  function shareLog() {
+    const text = getCombinedLog();
+    // 1) Системное меню с готовым .txt — то, что нужно на телефоне.
+    try {
+      const file = makeLogFile(text);
+      if (file && navigator.canShare && navigator.canShare({ files: [file] }) &&
+          typeof navigator.share === 'function') {
+        navigator.share({ files: [file], title: 'Логи Accretion', text: 'Логи Accretion' })
+          .then(function () {
+            if (typeof toast === 'function') toast('📤 Лог отправлен', 'Файл .txt ушёл в выбранное приложение');
+          })
+          .catch(function () { /* отменил — не ошибка */ });
+        return true;
+      }
+    } catch (e) { /* ниже попробуем другие способы */ }
+
+    // 2) Меню «Поделиться» хотя бы с текстом (старые iOS).
+    try {
+      if (typeof navigator.share === 'function') {
+        navigator.share({ title: 'Логи Accretion', text: text })
+          .then(function () {
+            if (typeof toast === 'function') toast('📤 Текст лога отправлен', 'Файл можно сохранить на устройстве вручную');
+          })
+          .catch(function () { downloadLog(); });
+        return true;
+      }
+    } catch (e) { /* ниже скачивание */ }
+
+    // 3) Скачивание (Android/десктоп) — и если оно не сработало, копирование.
+    downloadLog();
+    return false;
+  }
+
+  function downloadLog(silent) {
     const text = getCombinedLog();
     try {
       const blob = new Blob([text], { type: 'text/plain' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = 'accretion-log-' + iso().replace(/[:.]/g, '-') + '.txt';
+      a.download = logFileName();
+      a.target = '_blank';
+      a.rel = 'noopener';
       document.body.appendChild(a); a.click(); document.body.removeChild(a);
       setTimeout(function () { try { URL.revokeObjectURL(a.href); } catch (e) {} }, 5000);
-      if (typeof toast === 'function') toast('💾 Файл лога', 'Если не сохранился — используйте «Копировать»');
-    } catch (e) { copyLog(); }
+      if (!silent && typeof toast === 'function') {
+        toast('💾 Файл лога', isAppleWebView()
+          ? 'Если файл не появился — нажмите «Поделиться»'
+          : 'Скачивание запущено');
+      }
+      return true;
+    } catch (e) {
+      if (!silent) copyLog();
+      return false;
+    }
   }
 
   function openDebugLog() {
@@ -233,7 +317,8 @@
   window.getGameLog = getCombinedLog;
   window.copyGameLog = copyLog;
   window.downloadGameLog = downloadLog;
+  window.shareGameLog = shareLog;
   window.openDebugLog = openDebugLog;
   window.logSaveState = logSaveState;
-  window.__debugLog = { push: push, persist: persist, get: getCombinedLog, saveState: logSaveState };
+  window.__debugLog = { push: push, persist: persist, get: getCombinedLog, saveState: logSaveState, share: shareLog };
 })();

@@ -2519,7 +2519,21 @@ function toAdminPlayer(userId, payload) {
 // (кошелёк и бюджет возможностей), иначе /api/load и /api/save обрежут
 // её как читерский прирост. prevCapability — стоимость возможностей ДО
 // правки; по разнице выдаём capBudget, как это делает платный сундук.
-async function syncAdminWallet(userId, data, prevCapability) {
+// ★ Сундуки в инвентаре — это «отложенные возможности»: когда игрок
+//   откроет сундук, он получит систему с планетами. Если бюджет заранее
+//   не выдать, более позднее открытие сервер пометит phantom_capability.
+function countUnopenedChests(data) {
+  const list = data && Array.isArray(data.chestInventory) ? data.chestInventory : null;
+  if (!list) return 0;
+  let n = 0;
+  for (let i = 0; i < list.length; i++) {
+    const c = list[i];
+    if (c && typeof c === 'object' && !c.opened) n++;
+  }
+  return n;
+}
+
+async function syncAdminWallet(userId, data, prevCapability, extraCapBudget) {
   if (!SERVER_AUTHORITATIVE) return false;
   try {
     const wallet = ensureWallet(await readWallet(userId), data, Date.now());
@@ -2529,6 +2543,14 @@ async function syncAdminWallet(userId, data, prevCapability) {
       const nextCapability = withCoreState(data, function () { return gameCore.capability(); });
       const bonus = adminCapabilityBonus(prevCapability, nextCapability);
       if (bonus > 0) wallet.capBudget = (Number(wallet.capBudget) || 0) + bonus;
+    }
+
+    // ★ Выданные через админку сундуки: сразу резервируем бюджет на
+    //   будущую награду (система + 8 планет). Иначе открытие сундука
+    //   через день/неделю выглядело бы как необоснованный прирост.
+    const extra = Number(extraCapBudget);
+    if (isFinite(extra) && extra > 0) {
+      wallet.capBudget = (Number(wallet.capBudget) || 0) + Math.round(extra);
     }
 
     await writeWallet(userId, wallet);
@@ -3024,6 +3046,7 @@ app.post('/admin/api/player/:id/patch', adminGuard, async (req, res) => {
     const prevCapability = (SERVER_AUTHORITATIVE && gameCore)
       ? withCoreState(payload.data, function () { return gameCore.capability(); })
       : null;
+    const prevChests = countUnopenedChests(payload.data);
 
     const changed = [];
     for (const name of names) {
@@ -3031,12 +3054,25 @@ app.post('/admin/api/player/:id/patch', adminGuard, async (req, res) => {
       changed.push(name);
     }
 
+    // ★ Появились новые неоткрытые сундуки → резервируем под них бюджет
+    //   возможностей сразу (цена «система + 8 планет», как у платного сундука).
+    let chestBudget = 0;
+    if (SERVER_AUTHORITATIVE && gameCore) {
+      const nextChests = countUnopenedChests(payload.data);
+      if (nextChests > prevChests) {
+        const systems = Math.max(1, Number(payload.data.systems) || 1);
+        const perChest = chestCapabilityValue(
+          gameCore.planetCostSum(8), gameCore.systemCost(systems));
+        chestBudget = perChest * (nextChests - prevChests);
+      }
+    }
+
     // Один bump версии на всю пачку, иначе клиент увидит лишние ревизии.
     payload.saved_at = Date.now();
     payload.version = (Number(payload.version) || 0) + 1;
 
     // Кошелёк и права синхронизируем тоже один раз на пачку.
-    await syncAdminWallet(id, payload.data, prevCapability);
+    await syncAdminWallet(id, payload.data, prevCapability, chestBudget);
     if (Object.prototype.hasOwnProperty.call(fields, 'shieldUntil')) {
       await syncAdminEntitlement(id, payload.data, 'shieldUntil');
     }

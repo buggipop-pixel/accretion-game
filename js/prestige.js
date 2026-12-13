@@ -615,6 +615,11 @@ function performSupernova(level) {
     prestigeRequirementFloor: requirementFloorNext,
     storageLevels: Object.assign({ dust: 1, energy: 1, civ: 1 }, S.storageLevels),
     storageProgress: Object.assign({ dust: 0, energy: 0, civ: 0 }, S.storageProgress),
+    // ★ Инвентарь сундуков — предметы за донат: Вспышка их не сжигает.
+    //   Открытые записи тоже переносим, иначе облачная сверка вернула бы старые.
+    chestInventory: Array.isArray(S.chestInventory) ? S.chestInventory.map(function (c) {
+      return c && typeof c === 'object' ? Object.assign({}, c) : null;
+    }).filter(Boolean) : [],
     // ★ Цена систем после Вспышки считается от ВЫЖИВШИХ систем, а не от пика
     //   до сброса. Иначе игрок платит за систему по цене бывшей империи,
     //   имея доход в 2-6 раз меньше: престиж превращался в ловушку.

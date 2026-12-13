@@ -319,6 +319,19 @@ function checkCollisions() {
   }
 }
 
+// ★ Логирование столкновений в журнал: события planet_collision/planet_merge
+//   уже были в eventlog.js, но никто их не отправлял. Кулдаун на тип — чтобы
+//   серия столкновений не забивала журнал (в нём всего 100 записей).
+const COLLISION_LOG_COOLDOWN_MS = 10000;
+let _collisionLogAt = { planet_collision: 0, planet_merge: 0 };
+function _logPlanetCollisionEvent(type, text, meta) {
+  if (typeof addEvent !== 'function') return;
+  const now = Date.now();
+  if (now - (_collisionLogAt[type] || 0) < COLLISION_LOG_COOLDOWN_MS) return;
+  _collisionLogAt[type] = now;
+  try { addEvent(type, text, { meta: meta }); } catch (e) { /* ignore */ }
+}
+
 function collidePlanets(a, b, decision) {
   const aPt = PLANET_TYPES[a.type], bPt = PLANET_TYPES[b.type];
   const nowSec = Date.now() / 1000;
@@ -328,6 +341,11 @@ function collidePlanets(a, b, decision) {
   const wmy = (posA.y + posB.y) / 2;
   const bigMass = (a.mass || 1) + (b.mass || 1);
   const roll = Math.random();
+  // ★ Имена для журнала событий: раньше столкновения/слияния были только
+  //   тостами и в журнал не попадали, хотя типы planet_collision/planet_merge
+  //   уже были заведены в eventlog.js.
+  const nameA = (aPt && aPt.name) || 'Планета';
+  const nameB = (bPt && bPt.name) || 'Планета';
 
   if (decision === 'bounce') {
     const avgR = (a.baseOrbitR + b.baseOrbitR) / 2;
@@ -337,6 +355,10 @@ function collidePlanets(a, b, decision) {
     S.dust = Math.max(0, S.dust - dustLoss);
     const sp = worldToScreen(wmx, wmy);
     S.explosions.push({ x: sp.x, y: sp.y, type: 'moon', startAt: Date.now(), endAt: Date.now() + 600, size: 20 });
+    _logPlanetCollisionEvent('planet_collision',
+      '💫 «' + nameA + '» и «' + nameB + '» столкнулись и разошлись по орбитам' +
+      (dustLoss > 0 ? ' · −' + fmt(dustLoss) + ' ✦' : ''),
+      { systemIdx: S.activeSystemIdx, planetTypeA: a.type, planetTypeB: b.type, outcome: 'bounce', dustLoss: dustLoss });
     toast('💫 Отскок', '−' + fmt(dustLoss) + ' пыли от удара');
     return;
   }
@@ -355,6 +377,9 @@ function collidePlanets(a, b, decision) {
     }
     const sp = worldToScreen(wmx, wmy);
     S.explosions.push({ x: sp.x, y: sp.y, type: 'destroy', startAt: Date.now(), endAt: Date.now() + 1500, size: 30 + bigMass * 3 });
+    _logPlanetCollisionEvent('planet_collision',
+      '💥 Столкновение уничтожило «' + nameA + '» и «' + nameB + '» · +' + fmt(refund) + ' ✦',
+      { systemIdx: S.activeSystemIdx, planetTypeA: a.type, planetTypeB: b.type, outcome: 'destroy', refundDust: refund });
     toast('💥 Столкновение', '+' + fmt(refund) + ' пыли');
     if (typeof playSFX === 'function') playSFX('explosion');
   } else {
@@ -379,7 +404,11 @@ function collidePlanets(a, b, decision) {
     });
     const sp = worldToScreen(wmx, wmy);
     S.explosions.push({ x: sp.x, y: sp.y, type: 'merge', startAt: Date.now(), endAt: Date.now() + 1000, size: 40 });
-    toast('🪐 Слияние', PLANET_TYPES[survivorType].name);
+    const survivorName = (PLANET_TYPES[survivorType] && PLANET_TYPES[survivorType].name) || 'Планета';
+    _logPlanetCollisionEvent('planet_merge',
+      '🪐 Слияние: «' + nameA + '» + «' + nameB + '» → «' + survivorName + '»',
+      { systemIdx: S.activeSystemIdx, planetTypeA: a.type, planetTypeB: b.type, survivorType: survivorType, outcome: 'merge' });
+    toast('🪐 Слияние', survivorName);
     if (typeof playSFX === 'function') playSFX('merge');
   }
 }

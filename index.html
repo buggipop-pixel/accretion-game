@@ -12,7 +12,7 @@
   <!-- Telegram WebApp SDK: обязательно ДО остальных скриптов, иначе window.Telegram отсутствует -->
  <script src="https://cdn.jsdelivr.net/npm/@twa-dev/sdk@8.0.2/dist/telegram-web-apps.js"
          onerror="this.onerror=null;this.src='https://unpkg.com/@twa-dev/sdk@8.0.2/dist/telegram-web-apps.js'"></script>
-  <link rel="stylesheet" href="style.css?v=20261120a">
+  <link rel="stylesheet" href="style.css?v=20261213f">
 </head>
 <body>
   <div id="app">
@@ -70,6 +70,8 @@
       <div class="defense-chip" id="defenseChip" style="display:none;"></div>
       <div class="defense-chip" id="fleetChip" style="display:none;"></div>
       <div class="neglect-chip" id="neglectChip" style="display:none;"></div>
+      <!-- ★ Сундуки: чип-кнопка видна, когда есть неоткрытые -->
+      <button class="chest-chip" id="chestChip" style="display:none;" onclick="openChestInventory && openChestInventory();">🎒 0</button>
 
       <!-- ═══ ХРАНИЛИЩА (под фазой и миссиями) ═══ -->
       <div class="storage-panel" id="storagePanel">
@@ -223,6 +225,9 @@
         ⚙ Премиум магазин
       </button>
 
+      <button class="pour-btn" id="chestInvBtn" style="width:100%; margin-top:8px;" onclick="document.getElementById('settingsModal').classList.remove('show'); openChestInventory && openChestInventory();">
+        🎒 Сундуки
+      </button>
       <button class="pour-btn" style="width:100%; margin-top:8px;" onclick="document.getElementById('settingsModal').classList.remove('show'); openGameGuide && openGameGuide();">
         📖 Как играть
       </button>
@@ -276,11 +281,14 @@
   <div class="modal" id="debugLogModal">
     <div class="modal-card" style="max-height: 86vh; display: flex; flex-direction: column;">
       <div class="modal-title">📄 Логи игры</div>
-      <div class="modal-sub">Последние ошибки и сетевые запросы. Пришлите текст разработчику.</div>
+      <div class="modal-sub">Последние ошибки и сетевые запросы. На телефоне жмите «Поделиться» — откроется системное меню и .txt можно отправить в чат.</div>
       <textarea id="debugLogText" readonly style="flex: 1; min-height: 45vh; width: 100%; box-sizing: border-box; background: rgba(10,6,24,0.92); color: #cfe; border: 1px solid #8b5cf6; border-radius: 10px; padding: 10px; font-size: 11px; font-family: monospace; white-space: pre; resize: none;"></textarea>
       <div style="display:flex; gap:8px; margin-top:10px;">
-        <button class="pour-btn" style="flex:1;" onclick="copyGameLog()">📋 Копировать</button>
-        <button class="pour-btn" style="flex:1;" onclick="downloadGameLog()">💾 Файл</button>
+        <button class="pour-btn" style="flex:1;" onclick="shareGameLog()">📤 Поделиться .txt</button>
+        <button class="pour-btn" style="flex:1;" onclick="downloadGameLog()">💾 Скачать</button>
+      </div>
+      <div style="display:flex; gap:8px; margin-top:8px;">
+        <button class="pour-btn" style="flex:1;" onclick="copyGameLog()">📋 Копировать текст</button>
       </div>
       <div style="display:flex; gap:8px; margin-top:8px;">
         <button class="pour-btn" style="flex:1;" onclick="document.getElementById('debugLogText').value = getGameLog();">🔄 Обновить</button>
@@ -318,36 +326,36 @@
        ПОДКЛЮЧЕНИЕ МОДУЛЕЙ (Порядок очень важен!)
        ═══════════════════════════════════════════════════════════════ -->
   <!-- Диагностический лог: грузим ПЕРВЫМ, чтобы поймать все ошибки/запросы -->
-  <script src="js/debug-log.js?v=20261210b"></script>
-  <script src="js/config.js?v=20261213a"></script>
-  <script src="js/state.js?v=20261213a"></script>
-  <script src="js/physics.js?v=20261110b"></script>
+  <script src="js/debug-log.js?v=20261213f"></script>
+  <script src="js/config.js?v=20261213f"></script>
+  <script src="js/state.js?v=20261213f"></script>
+  <script src="js/physics.js?v=20261213a"></script>
   <script src="js/slider-drag.js?v=20261112a"></script>
-  <script src="js/economy.js?v=20261210b"></script>
+  <script src="js/economy.js?v=20261213f"></script>
   <script src="js/particles.js?v=20261110b"></script>
-  <script src="js/planets.js?v=20261110b"></script>
+  <script src="js/planets.js?v=20261213b"></script>
   <script src="js/invasions.js?v=20261207d"></script>
   <script src="js/fleet.js?v=20261123a"></script>
   <script src="js/minigames.js?v=20261110b"></script>
   <script src="js/missions.js?v=20261207a"></script>
   <script src="js/evolution.js?v=20261110b"></script>
   <script src="js/lore.js?v=20261116a"></script>
-  <script src="js/prestige.js?v=20261207a"></script>
+  <script src="js/prestige.js?v=20261213a"></script>
   <script src="js/shop.js?v=20261112a"></script>
   <script src="js/audio.js?v=20261120b"></script>
   <script src="js/anticheat.js?v=20261115a"></script>
   <script src="js/prime.js?v=20261108e"></script>
   <script src="js/view3d.js?v=20261108d"></script>
-  <script src="js/ui.js?v=20261210b"></script>
-  <script src="js/tutorial.js?v=20261206a"></script>
-  <script src="js/premium.js?v=20261210c"></script>
-  <script src="js/cloudsave.js?v=20261213a"></script> <!-- версия обязательна: иначе WebView держит старый API-адрес -->
+  <script src="js/ui.js?v=20261213f"></script>
+  <script src="js/tutorial.js?v=20261213a"></script>
+  <script src="js/premium.js?v=20261213f"></script>
+  <script src="js/cloudsave.js?v=20261213f"></script> <!-- версия обязательна: иначе WebView держит старый API-адрес -->
   <script src="js/eventlog.js?v=20261109a"></script>
   <script src="js/achievements.js?v=20261210c"></script>
   <script src="js/event-visuals.js?v=20261115a"></script>
-  <script src="js/random-events.js?v=20261109e"></script>
+  <script src="js/random-events.js?v=20261213f"></script>
   <script src="js/notifications.js?v=20261207d"></script>
-  <script src="js/main.js?v=20261210b"></script>
+  <script src="js/main.js?v=20261213a"></script>
     <!-- Модалка ввода Ника -->
   <div class="modal" id="nicknameModal">
     <div class="modal-card" style="text-align:center;">
@@ -363,3 +371,5 @@
   <div id="tutorialOverlay" style="display: none;"></div>
 </body>
 </html>
+
+

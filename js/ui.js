@@ -264,6 +264,7 @@ function renderTutorial() {
 // Ключ шага не сбрасываем, чтобы та же подсказка не возвращалась каждые 250 мс.
 function _hideTutorialBubble() {
   const el = document.getElementById('tutorialOverlay');
+  if (typeof _tutorialPulse === 'function') _tutorialPulse(null);
   if (!el) return;
   if (_tutorialHideTimer) { clearTimeout(_tutorialHideTimer); _tutorialHideTimer = null; }
   const bubble = el.querySelector('.tutorial-bubble');
@@ -370,7 +371,8 @@ function updateUIImpl() {
     if (ids[i] === 'civVal') el.textContent = fmt(S.civLevel);
     if (ids[i] === 'systemsVal') el.textContent = S.systems;
   }
-
+  // ★ Чип неоткрытых сундуков (premium.js): виден только когда есть что открыть.
+  if (typeof syncChestChip === 'function') syncChestChip();
   // Доход пыли
   const rateEl = document.getElementById('dustRate');
   if (rateEl) {
@@ -593,6 +595,7 @@ function openStorageModal(res) {
   const names = { dust: 'Пыли', energy: 'Энергии', civ: 'Цивилизации' };
   const icons = { dust: '✦', energy: '⚡', civ: '🧬' };
   const lvl = S.storageLevels[res] || 1;
+  const pay = _storagePayInfo(res);
   const cost = storageUpgradeCost(res, lvl);
   const card = document.getElementById('modalCard');
   if (!card) return;
@@ -627,12 +630,12 @@ function openStorageModal(res) {
       </div>
       <div class="row-stat">
         <span>Стоимость уровня:</span>
-        <span>${isMax ? 'МАКСИМУМ' : fmt(cost) + ' ✦ пыли'}</span>
+        <span>${isMax ? 'МАКСИМУМ' : fmt(cost) + ' ' + pay.unit + ' ' + pay.label}</span>
       </div>
       ${!isMax ? `
       <div class="row-stat">
         <span>Вложено:</span>
-        <span>${fmt(poured)} / ${fmt(cost)}</span>
+        <span>${fmt(poured)} / ${fmt(cost)} ${pay.unit}</span>
       </div>
       <div class="storage-progress" style="height:8px; margin-top:6px;">
         <div class="storage-progress-fill" style="width:${pct}%"></div>
@@ -658,20 +661,23 @@ function pourStorage(res, part) {
     return;
   }
 
+  const pay = _storagePayInfo(res);
   const cost = storageUpgradeCost(res, lvl);
   const poured = S.storageProgress[res] || 0;
   const remaining = cost - poured;
 
   const want = (part === 'max') ? remaining : Math.floor(cost * part);
-  const amount = Math.floor(Math.min(want, remaining, S.dust));
+  // ★ Платим СВОИМ ресурсом: пыль / энергия / цивилизация (не только пылью).
+  const balance = Math.max(0, Number(S[pay.field]) || 0);
+  const amount = Math.floor(Math.min(want, remaining, balance));
 
   if (amount <= 0) {
     if (typeof playSFX === 'function') playSFX('ui_error');
-    toast('Недостаточно пыли', 'Осталось вложить ' + fmt(remaining) + ' ✦, у вас ' + fmt(S.dust));
+    toast('Недостаточно ' + pay.label, 'Осталось вложить ' + fmt(remaining) + ' ' + pay.unit + ', у вас ' + fmt(balance));
     return;
   }
 
-  S.dust -= amount;
+  S[pay.field] -= amount;
   S.storageProgress[res] = poured + amount;
 
   if (S.storageProgress[res] >= cost) {
@@ -694,6 +700,14 @@ function buyStorageWithStars(res) {
   } else {
     toast('⭐ Telegram Stars', 'Оплата откроется внутри Telegram.');
   }
+}
+
+// ★ Чем платится улучшение конкретного хранилища: своим ресурсом.
+//   Раньше все ветки списывали только пыль — теперь ✦/⚡/🧬 соответственно.
+function _storagePayInfo(res) {
+  if (res === 'energy') return { field: 'energy', unit: '⚡', label: 'энергии' };
+  if (res === 'civ') return { field: 'civLevel', unit: '🧬', label: 'цивилизации' };
+  return { field: 'dust', unit: '✦', label: 'пыли' };
 }
 
 function namesTitle(res) {
@@ -1093,6 +1107,12 @@ function initUI() {
         soundToggleBtn.classList.toggle('active', S.settings.sound);
       }
       if (pushBtn) pushBtn.textContent = S.settings.pushEnabled !== false ? 'Вкл' : 'Выкл';
+      // ★ Счётчик сундуков прямо на кнопке в настройках.
+      const chestInvBtn = document.getElementById('chestInvBtn');
+      if (chestInvBtn) {
+        const chests = (typeof chestInventoryCount === 'function') ? chestInventoryCount() : 0;
+        chestInvBtn.textContent = chests ? '🎒 Сундуки (' + chests + ')' : '🎒 Сундуки';
+      }
       renderGameVersion();
       settingsModal.classList.add('show');
     });
@@ -1465,6 +1485,27 @@ function openNightMode() {
   const fleetLabel = fleetShips > 0 ? 'на службе' : 'нет кораблей';
   const fleetColor = fleetShips > 0 ? '#7ee0a8' : '#ffb347';
 
+  // ★ Тумблер ВКЛ/ВЫКЛ вернулся. Показываем состояние оплаченного срока
+  //   и сумму возврата, чтобы игрок видел цену решения заранее.
+  const autoDefOn = isDefActive && activeLvl > 0;
+  const cancelRefund = autoDefOn
+    ? ((typeof defenseCancelRefund === 'function')
+        ? defenseCancelRefund(S.defensePaidMetal, activeLvl, S.defenseTermSource)
+        : 0)
+    : 0;
+  const refundPct = Math.round(((typeof defenseCancelRefundPct === 'function')
+    ? defenseCancelRefundPct() : 0.7) * 100);
+  const toggleDefHtml = autoDefOn
+    ? `<button class="pour-btn" onclick="toggleAutoDefense()"
+         style="background:rgba(255,94,94,0.25);border-color:rgba(255,94,94,0.6);color:#ffb3b3;">
+         ⏸ ВЫКЛ автооборону${cancelRefund > 0 ? ' · +' + fmt(cancelRefund) + ' ⚙' : ''}
+         <br><span style="font-size:9px;opacity:0.8;">${cancelRefund > 0 ? ('возврат ' + refundPct + '% уплаченного металла') : 'бесплатная (трофей/награда) — возврат 0'}</span>
+       </button>`
+    : `<button class="pour-btn" onclick="toggleAutoDefense()"
+         style="background:rgba(46,170,119,0.35);border-color:#2eaa77;color:#bff5d8;">
+         ▶ ВКЛ автооборону (ур.${selDefLvl > 0 ? selDefLvl : '?'})
+         <br><span style="font-size:9px;opacity:0.8;">активирует выбранный уровень</span>
+       </button>`;
   card.innerHTML = `
     <div class="modal-title">🛡 Активная оборона</div>
     <div class="modal-sub">Защита, флот и ночные миссии на время отсутствия</div>
@@ -1481,6 +1522,9 @@ function openNightMode() {
       </div>
       <div class="pour-btn-group" style="flex-wrap:wrap;gap:4px;margin-top:8px;">
         ${defenseButtons}
+      </div>
+      <div class="pour-btn-group" style="margin-top:6px;">
+        ${toggleDefHtml}
       </div>
       <div class="row-stat" style="font-size:10px;color:#8b7fd4;margin-top:4px;">
         <span>🚀 Флот: <span style="color:${fleetColor}">${fleetLabel}</span></span>
@@ -1609,6 +1653,11 @@ function saveNightConfig() {
       ? defenseActivationHours(selDefLvl)
       : (Number(INVASION_CFG.defenseHours) || 10);
     S.nightDefenseExpiresAt = Date.now() + hours * 3600 * 1000;
+    // ★ Фиксируем оплату и метку состояния: с этой суммы считается возврат
+    //   70% при ручном ВЫКЛ, а defenseStateAt решает спор с облаком.
+    S.defensePaidMetal = mCostDefense;
+    S.defenseTermSource = 'purchase';
+    S.defenseStateAt = Date.now();
     appliedDefenseHours = hours;
     // ★ Пишем активацию в журнал: иначе бонус к отбитию остаётся невидимым.
     if (typeof addEvent === 'function') {
@@ -1685,7 +1734,96 @@ function selectDefenseLevel(lvl) {
   _tempNightConfig.defenseDirty = true;
   openNightMode();
 }
-// ═══════════════════════════════════════════════════════════════
+// ★ ВКЛ/ВЫКЛ автообороны одной кнопкой.
+//   ВЫКЛ — ручной стоп оплаченного срока + возврат 70% металла.
+//   ВКЛ  — активация выбранного уровня за полную цену (как «Готово»,
+//          но без побочных ночных опций: комета/экспедиция не трогаются).
+//   Смена состояния пишется в defenseStateAt: по нему облако понимает,
+//   какая сторона свежее — и не воскрешает выключенную оборону.
+function toggleAutoDefense() {
+  const now = Date.now();
+  const lvlNow = Math.max(0, Math.min(5, Number(S.nightDefenseLevel) || 0));
+  const expiresAt = Number(S.nightDefenseExpiresAt) || 0;
+  const flagOn = !(S.nightConfig && S.nightConfig.defenseEnabled === false);
+  const isActive = expiresAt > now && lvlNow > 0 && flagOn;
+
+  if (isActive) {
+    // ── ВЫКЛ с возвратом ─────────────────────────────────────
+    const refund = (typeof defenseCancelRefund === 'function')
+      ? defenseCancelRefund(S.defensePaidMetal, lvlNow, S.defenseTermSource)
+      : 0;
+    // ★ Возврат НЕ обрезаем по вместимости склада: иначе при полном
+    //   металле (или переполненном сверх капа) Math.min срезал бы уже
+    //   накопленное — компенсация «съедала» бы сотни тысяч металла.
+    S.metalAmount = (Number(S.metalAmount) || 0) + refund;
+    if (!S.nightConfig) S.nightConfig = { mode: 'balanced', cometHours: 0, expeditionPercent: 0 };
+    S.nightConfig.defenseEnabled = false;
+    S.nightDefenseLevel = 0;
+    S.nightDefenseExpiresAt = 0;
+    S.defensePaidMetal = 0;
+    S.defenseTermSource = '';
+    S.defenseStateAt = now;
+
+    if (typeof addEvent === 'function') {
+      addEvent('defense_off',
+        'Автоборона выключена вручную' + (refund > 0 ? ' · возврат ' + refund + ' ⚙' : ''),
+        { meta: { defenseLevel: lvlNow, refund: refund } });
+    }
+    if (typeof saveGame === 'function') saveGame();
+    if (typeof updateUI === 'function') updateUI();
+    openNightMode();
+    if (typeof toast === 'function') {
+      toast(refund > 0 ? '🛡 Автоборона выключена' : '🛡 Автоборона выключена',
+        refund > 0
+          ? 'Возвращено ' + fmt(refund) + ' ⚙ (' + Math.round(defenseCancelRefundPct() * 100) + '% уплаченного)'
+          : 'Оплаченного срока нет — возвращать нечего');
+    }
+    return;
+  }
+
+  // ── ВКЛ: активируем выбранный уровень ───────────────────────
+  const selLvl = Math.max(0, Math.min(5, Number((_tempNightConfig || {}).defenseLevel) || 0));
+  if (!(selLvl > 0)) {
+    nightConfigError('Сначала выбери уровень обороны (1–5)');
+    return;
+  }
+  const cost = (typeof defenseActivationCost === 'function')
+    ? defenseActivationCost(selLvl)
+    : 0;
+  if (cost > 0 && (Number(S.metalAmount) || 0) < cost) {
+    nightConfigError('Не хватает металла на оборону: нужно ' + fmt(cost) + ' ⚙');
+    return;
+  }
+  const hours = (typeof defenseActivationHours === 'function')
+    ? defenseActivationHours(selLvl)
+    : (Number(INVASION_CFG.defenseHours) || 10);
+
+  if (cost > 0) S.metalAmount = (Number(S.metalAmount) || 0) - cost;
+  S.nightDefenseLevel = selLvl;
+  S.nightDefenseExpiresAt = now + hours * 3600 * 1000;
+  S.defensePaidMetal = cost;
+  S.defenseTermSource = 'purchase';
+  S.defenseStateAt = now;
+  if (!S.nightConfig) S.nightConfig = { mode: 'balanced', cometHours: 0, expeditionPercent: 0 };
+  S.nightConfig.defenseEnabled = true;
+  if (_tempNightConfig) {
+    _tempNightConfig.defenseLevel = selLvl;
+    _tempNightConfig.defenseDirty = false;
+  }
+
+  const addPct = Math.round(selLvl * (Number(INVASION_CFG.repelDefensePerLevel) || 0.10) * 100);
+  if (typeof addEvent === 'function') {
+    addEvent('defense_active', 'Автоборона ур.' + selLvl + ' включена на ' + hours + ' ч (+' + addPct + '% к отбитию)',
+      { meta: { defenseLevel: selLvl, hours: hours, repelPercent: addPct, paid: cost } });
+  }
+  if (typeof saveGame === 'function') saveGame();
+  if (typeof updateUI === 'function') updateUI();
+  openNightMode();
+  if (typeof toast === 'function') {
+    toast('🛡 Автоборона включена', 'Ур.' + selLvl + ' на ' + hours + ' ч · +' + addPct + '% к отбитию · −' + fmt(cost) + ' ⚙');
+  }
+}
+window.toggleAutoDefense = toggleAutoDefense;
 //  ЕЖЕДНЕВНЫЕ НАГРАДЫ
 // ═══════════════════════════════════════════════════════════════
 
@@ -1834,6 +1972,13 @@ function claimDailyReward() {
     const rewardDefenseHours = Number(rw.hours)
       || ((typeof defenseActivationHours === 'function') ? defenseActivationHours(rewardDefLvl) : (Number(INVASION_CFG.defenseHours) || 10));
     S.nightDefenseExpiresAt = Date.now() + rewardDefenseHours * 3600 * 1000;
+    // ★ Награда бесплатна: возврата за неё нет, но тумблер ВКЛ/ВЫКЛ
+    //   должен её видеть и включать (defenseEnabled).
+    S.defensePaidMetal = 0;
+    S.defenseTermSource = 'reward';
+    S.defenseStateAt = Date.now();
+    if (!S.nightConfig) S.nightConfig = { mode: 'balanced', cometHours: 0, expeditionPercent: 0 };
+    S.nightConfig.defenseEnabled = true;
     toast('Награда!', 'Автооборона Ур.' + rewardDefLvl + ' на ' + rewardDefenseHours + 'ч');
   }
   else if (rw.type === 'shield') { 

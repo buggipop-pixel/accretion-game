@@ -621,6 +621,7 @@ function settle() {
     planets: [{ id: 'old' }], otherSystems: [],
     primeParts: 0, trophyContracts: [{ id: 'cloud-contract', type: 'system_discount', value: 0.1 }],
     techLevels: { astro: 1 }, storageLevels: { dust: 1, energy: 1, civ: 1 },
+    storageProgress: { dust: 500, energy: 0, civ: 0 },
   };
   ownedServer.saved_at = 1700000000500;
   ownedServer.version = 4;
@@ -638,6 +639,7 @@ function settle() {
       trophyContracts: [{ id: 'local-contract', type: 'shield', value: 2 }],
       techLevels: { astro: 3, cyber: 2 },
       storageLevels: { dust: 3, energy: 1, civ: 1 },
+      storageProgress: { dust: 200, energy: 700, civ: 50 },
     },
   });
   const ownedSync = await Owned.context.window.syncCloudOnStart();
@@ -658,6 +660,10 @@ function settle() {
   assert('Покупки: техи и хранилище не откатились',
     Owned.S.techLevels.astro === 3 && Owned.S.techLevels.cyber === 2 && Owned.S.storageLevels.dust === 3,
     JSON.stringify(Owned.S.techLevels) + ' / ' + JSON.stringify(Owned.S.storageLevels));
+  assert('Покупки: частичные вложения в хранилище не сброшены',
+    Owned.S.storageProgress && Owned.S.storageProgress.dust === 200 &&
+    Owned.S.storageProgress.energy === 700 && Owned.S.storageProgress.civ === 50,
+    JSON.stringify(Owned.S.storageProgress));
   assert('Покупки: трофеи с обоих устройств сохранены',
     Array.isArray(Owned.S.trophyContracts) && Owned.S.trophyContracts.length === 2,
     JSON.stringify(Owned.S.trophyContracts));
@@ -685,7 +691,12 @@ function settle() {
   assert('Без серверного кошелька локальный бустер сохраняется',
     honestMerged.boosters && honestMerged.boosters.incomeUntil === 900000,
     JSON.stringify(honestMerged.boosters));
-
+  const shieldMerged = Owned.context.window.mergeOwnedProgress(
+    { shieldUntil: 900000, defenseShieldUntil: 0 },
+    { shieldUntil: 400000, defenseShieldUntil: 700000 });
+  assert('Щиты не откатываются старым облаком',
+    shieldMerged.shieldUntil === 900000 && shieldMerged.defenseShieldUntil === 700000,
+    JSON.stringify([shieldMerged.shieldUntil, shieldMerged.defenseShieldUntil]));
   // ── 14. ☁️ Возврат в игру: просим у сервера живой тик (без peek) ──
   // Симптом: свернул игру — прогресс «на паузе». Обычный poll (peek)
   // только читает версию и НЕ двигает мир; нужен /api/load без peek.

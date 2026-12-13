@@ -186,8 +186,44 @@ document.addEventListener('touchmove', function(e) {
 document.addEventListener('gesturestart', function(e) { e.preventDefault(); }, { passive: false });
 document.addEventListener('gesturechange', function(e) { e.preventDefault(); }, { passive: false });
 
+// ─── Адаптивный масштаб интерфейса ────────────────────────────
+// Дизайн HUD рассчитан на узкий телефон (~390×700 CSS-пикселей).
+// На больших экранах тот же интерфейс выглядел мелким, на низких —
+// не влезал по высоте. Считаем масштаб от текущего разрешения и пишем
+// его в CSS-переменную --ui-scale: style.css применяет zoom к .hud и
+// ко всем модалкам/оверлеям. Канвас НЕ масштабируется (у него своя
+// dpr-отрисовка), поэтому координаты тапов/жестов не меняются.
+const UI_DESIGN_W = 390;
+const UI_DESIGN_H = 700;
+const UI_SCALE_MIN = 0.78;
+const UI_SCALE_MAX = 1.4;
+
+function computeUiScale() {
+  const vw = Math.max(1, window.innerWidth || UI_DESIGN_W);
+  const vh = Math.max(1, window.innerHeight || UI_DESIGN_H);
+  let s = Math.min(vw / UI_DESIGN_W, vh / UI_DESIGN_H);
+  if (!isFinite(s) || s <= 0) s = 1;
+  s = Math.max(UI_SCALE_MIN, Math.min(UI_SCALE_MAX, s));
+  // Округление до тысячных: без него любой субпиксельный resize дёргал бы HUD.
+  return Math.round(s * 1000) / 1000;
+}
+
+function applyUiScale() {
+  const s = computeUiScale();
+  const prev = Number(window.UI_SCALE) || 0;
+  if (Math.abs(s - prev) < 0.005) return s;
+  window.UI_SCALE = s;
+  try {
+    document.documentElement.style.setProperty('--ui-scale', String(s));
+  } catch (e) { /* очень старый WebView — останется 1 */ }
+  return s;
+}
+window.applyUiScale = applyUiScale;
+window.getUiScale = function () { return Number(window.UI_SCALE) || 1; };
+
 // ─── Resize ─────────────────────────────────────────────────────
 function resize() {
+  applyUiScale();
   dpr = Math.min(window.devicePixelRatio || 1, 2);
   // ★ Меряем контейнер (#app), а не сам canvas. Раньше ниже выставлялись
   //   инлайн width/height в px, поэтому canvas.clientWidth «залипал» на
@@ -3275,6 +3311,10 @@ function finishCloudStart(applied) {
       }
     } catch (e) { /* localStorage недоступен */ }
   }
+  // ★ Инвентарь сундуков: если админ/поддержка выдали сундук, игрок
+  //   должен узнать, что его можно открыть в магазине. Один тост на сессию.
+  if (typeof maybeNotifyChestInventory === 'function') setTimeout(maybeNotifyChestInventory, 4000);
+
   if (cloudApplied || cloudLive) {
     // ★ Сервер недоступен/не ответил: отложенный отчёт о вторжениях показать
     //   некому, иначе он молча терялся на всю сессию.
