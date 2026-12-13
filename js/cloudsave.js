@@ -157,16 +157,23 @@ function markCloudDirty() {
   try {
     // В обычном браузере облака нет — не создаём «грязный» флаг.
     if (!hasTelegramLaunchContext()) return;
-    localStorage.setItem(CLOUD_DIRTY_KEY, '1');
+    // ★ localStorage может быть переполнен именно из-за большого сейва.
+    //   Тогда флаг dirty не записался бы — и следующий старт мог применить
+    //   старое облако. Дублируем в sessionStorage (отдельная квота).
+    try { localStorage.setItem(CLOUD_DIRTY_KEY, '1'); } catch (e) { /* ignore */ }
+    try { sessionStorage.setItem(CLOUD_DIRTY_KEY, '1'); } catch (e) { /* ignore */ }
   } catch (e) { /* ignore */ }
 }
 
 function clearCloudDirty() {
   try { localStorage.removeItem(CLOUD_DIRTY_KEY); } catch (e) { /* ignore */ }
+  try { sessionStorage.removeItem(CLOUD_DIRTY_KEY); } catch (e) { /* ignore */ }
 }
 
 function isCloudDirty() {
-  try { return localStorage.getItem(CLOUD_DIRTY_KEY) === '1'; } catch (e) { return false; }
+  try { if (localStorage.getItem(CLOUD_DIRTY_KEY) === '1') return true; } catch (e) { /* ignore */ }
+  try { if (sessionStorage.getItem(CLOUD_DIRTY_KEY) === '1') return true; } catch (e) { /* ignore */ }
+  return false;
 }
 
 
@@ -413,6 +420,34 @@ function localSavedAt() {
   return (local && typeof local.lastTick === 'number') ? local.lastTick : 0;
 }
 
+// ★ Смещение часов устройства относительно сервера (мс). Обновляется
+//   по каждому успешному save: сервер возвращает своё saved_at, и мы
+//   запоминаем разницу. Нужно, чтобы сравнивать «когда игрок сделал
+//   действие» (часы клиента) с «когда сервер записал сейв» (его часы).
+const CLOUD_OFFSET_KEY = 'accretion_server_offset';
+
+function serverClockOffset() {
+  try {
+    const v = Number(localStorage.getItem(CLOUD_OFFSET_KEY));
+    return isFinite(v) ? v : 0;
+  } catch (e) { return 0; }
+}
+
+function noteServerClock(savedAt) {
+  const t = Number(savedAt);
+  if (!isFinite(t) || t <= 0) return;
+  try { localStorage.setItem(CLOUD_OFFSET_KEY, String(Math.round(t - Date.now()))); } catch (e) { /* ignore */ }
+}
+
+// Когда (по серверным часам) был последний локальный сейв.
+// 0 — старый сейв без метки: решает консервативная эвристика.
+function localSaveServerTime(data) {
+  const d = data || readLocalSave();
+  const at = Number(d && d.savedAtLocal) || 0;
+  if (!at) return 0;
+  return at + serverClockOffset();
+}
+
 // Версия сейва, которую вернул сервер (0 — если её нет)
 function cloudVersionFrom(json) {
   return (json && typeof json.version === 'number') ? json.version : 0;
@@ -498,10 +533,11 @@ function backupLocalSave() {
     const prev = localStorage.getItem(getSaveKey());
     if (!prev) return;
 
-    // ★ Огромный сейв не дублируем в бэкап: на телефоне две копии по ~1–2 млн
-    //   символов съедают квоту localStorage, и основные сохранения перестают
-    //   проходить. Прогресс защищён первичным сейвом и облаком.
-    if (prev.length > 900000) {
+    // ★ Любой крупный сейв НЕ дублируем в бэкап. При 3000+ систем основная
+    //   запись — ~0.8 млн символов; вторая такая же копия вместе с логами
+    //   упирается в квоту WebView, и игра пишет «не хватает памяти».
+    //   Прогресс защищён первичным сейвом и облаком.
+    if (prev.length > 250000) {
       try { localStorage.removeItem(CLOUD_BACKUP_KEY); } catch (e) { /* ignore */ }
       return;
     }
@@ -551,7 +587,14 @@ function sanitizeCloudSave(value, depth) {
   return out;
 }
 
-function applyCloudSaveAuthoritative(cloudData) {
+function applyCloudSaveAuthoritative(cloudData, force) {
+  // ★ Последний барьер: никакое облако не может затереть локальный прогресс,
+  //   у которого ещё не было успешного save. Это главная защита от откатов
+  //   только что сделанного действия (флот/металлы/пыль/планеты).
+  if (!force && typeof isCloudDirty === 'function' && isCloudDirty()) {
+    console.warn('[CloudSave] облако не применяю: есть несинхронизированный локальный прогресс');
+    return false;
+  }
   const safe = sanitizeCloudSave(cloudData);
   backupLocalSave();
   return applyCloudSaveToRuntime(safe || cloudData);
@@ -805,11 +848,11 @@ function mergeOwnedProgress(local, cloud) {
 // ★ Применение серверного сейва ВНУТРИ cloudSaveGame(). loadGame() может
 // вызвать checkAchievements() → saveGame(), и без этого флага мы бы
 // запланировали ещё один save из самого процесса save.
-function applyCloudSaveInternal(cloudData) {
+function applyCloudSaveInternal(cloudData, force) {
   const prev = _cloudSaveInternal;
   _cloudSaveInternal = true;
   try {
-    return applyCloudSaveAuthoritative(cloudData);
+    return applyCloudSaveAuthoritative(cloudData, force);
   } finally {
     _cloudSaveInternal = prev;
   }
@@ -908,6 +951,10 @@ async function cloudSaveGame(options) {
     } finally {
       _cloudSaveInternal = false;
     }
+    // ★ Ревизия, которую фактически отправляем. Если за время запроса
+    //   игрок успел сделать ещё действие, __saveRev вырастет, и успех/409
+    //   НЕ должны считать локальный прогресс синхронизированным.
+    const sentRev = (typeof window !== 'undefined' && Number(window.__saveRev)) || 0;
     // ★ Если локальная запись упала (квота localStorage), не отправляем
     //   старый снимок из localStorage как «текущий»: ниже возьмём живой
     //   снимок S (window.__lastSaveSnapshot), чтобы прогресс не потерялся
@@ -964,17 +1011,46 @@ async function cloudSaveGame(options) {
       // ★ Потерянный ответ: наша же запись дошла до сервера, а ответ
       // потерялся. Локальный прогресс впереди облака — не откатываем его,
       // а берём серверную версию как базу и досылаем свой сейв.
+      // ★ Арбитр конфликта — локальное действие + фактический прогресс.
+      //   Раньше здесь решала эвристика по стадии/пыли/dustTotal. Покупка
+      //   флота или металлов её не увеличивала, поэтому свежий локальный
+      //   сейв считался «старым», и облако откатывало только что сделанное
+      //   действие. Теперь облако побеждает только если (а) сервер записал
+      //   ПОЗЖЕ нашего действия (с запасом 5 с) И (б) прогресс в облаке
+      //   действительно больше (иначе это cron дотянул старый сейв).
       const localNow = readLocalSave();
-      if (isValidCloudSave(cloud) && localIsAhead(localNow, cloud)) {
-        console.warn('[Save] 409: локальный сейв впереди облака — досылаем (база v' + serverVersion + ')');
-        setCloudVersion(serverVersion); // наша база для досылки
+      const revNow = (typeof window !== 'undefined' && Number(window.__saveRev)) || 0;
+      const newActionDuringFlight = revNow !== sentRev;
+      const localClock = localSaveServerTime(localNow);
+      const cloudClock = Number(conflict && conflict.saved_at) || 0;
+      const hasClock = localClock > 0 && cloudClock > 0;
+      const cloudAhead = isValidCloudSave(cloud) && localIsAhead(cloud, localNow);
+      const cloudNewer = hasClock
+        ? (cloudClock > localClock + 5000 && cloudAhead)
+        : !(isValidCloudSave(cloud) && localIsAhead(localNow, cloud));
+      const keepLocal = newActionDuringFlight || !cloudNewer;
+
+      if (keepLocal && isValidCloudSave(cloud)) {
+        console.warn('[Save] 409: локальный прогресс новее облака — не откатываем, досылаем (база v' + serverVersion + ')' +
+          (newActionDuringFlight ? ', было новое действие во время запроса' : ''));
+        setCloudVersion(serverVersion);
+        markCloudDirty();
         scheduleCloudRetry(CLOUD_SAVE_MIN_INTERVAL_MS);
         return { ok: false, conflict: 'local-ahead', version: serverVersion };
+      }
+      // ★ Локальная запись провалилась (квота) — сравнивать не с чем:
+      //   сохраняем локальный прогресс и досылаем его, а не теряем действие.
+      if (keepLocal && !isValidCloudSave(cloud)) {
+        setCloudVersion(serverVersion);
+        markCloudDirty();
+        scheduleCloudRetry(CLOUD_SAVE_MIN_INTERVAL_MS);
+        return { ok: false, conflict: 'local-kept', version: serverVersion };
       }
 
       // Сервер главнее: принимаем его сейв и не перезаписываем чужой прогресс.
       if (isValidCloudSave(cloud)) {
-        applyCloudSaveInternal(cloud);
+        clearCloudDirty(); // решение принято: облако действительно новее
+        applyCloudSaveInternal(cloud, true);
         setCloudVersion(serverVersion);
         clearCloudDirty(); // приняли серверную версию — локальные изменения больше не висят
         console.warn('[Save] 409: облако новее — применено v' + serverVersion);
@@ -1041,7 +1117,21 @@ async function cloudSaveGame(options) {
     }
 
     if (r && typeof r.version === 'number') setCloudVersion(r.version);
-    clearCloudDirty(); // сервер подтвердил локальный прогресс
+    // ★ Запоминаем смещение часов по серверному saved_at: следующий конфликт
+    //   решается по реальному времени, а не по эвристике.
+    noteServerClock(r && r.saved_at);
+    // ★ Снимаем dirty только если за время запроса НЕ появилось новых
+    //   действий. Иначе следующий poll/старт увидел бы «всё синхронизировано»
+    //   и мог применить это же облако поверх свежего действия.
+    const revAfter = (typeof window !== 'undefined' && Number(window.__saveRev)) || 0;
+    if (revAfter === sentRev) {
+      clearCloudDirty(); // сервер подтвердил именно эту ревизию
+    } else {
+      console.warn('[Save] облако подтвердило v' + ((r && r.version) || '?') +
+        ', но локально уже есть новое действие — досылаем позже');
+      markCloudDirty();
+      scheduleCloudRetry(1000);
+    }
     _cloudNetworkFailStreak = 0; // успешная запись — ретраи больше не нужны
     // Чистый сейв после сброса успешно записан — снова разрешаем синхронизацию.
     try { sessionStorage.removeItem(CLOUD_RESET_SKIP_KEY); } catch (e) { /* ignore */ }
@@ -1177,9 +1267,12 @@ async function cloudLoadGame(force) {
       return { ok: false, error: 'local-newer', saved_at: r.saved_at };
     }
 
-    setCloudVersion(serverVersion);
     if (r.authoritative === true) window.__serverWallet = true;
-    applyCloudSaveAuthoritative(r.data);
+    // ★ Сначала применяем. Если есть несинхронизированное действие —
+    //   облако не трогает прогресс, и версию двигать нельзя.
+    const applied = applyCloudSaveAuthoritative(r.data, force === true);
+    if (!applied) return { ok: false, error: 'local-dirty', saved_at: r.saved_at };
+    setCloudVersion(serverVersion);
     return { ok: true, saved_at: r.saved_at, applied: true };
   } catch (e) {
     if (e && e.status === 410 && e.code === 'account_reset') {
@@ -1226,8 +1319,12 @@ async function cloudClearlyAhead(initData) {
     if (!cloud || typeof cloud !== 'object') return false;
     const local = readLocalSave();
     if (!local) return false;
-    // Вспышка/галактики + totalSystemsCreated/системы/пыль: облако впереди —
-    // значит локальный сейв устарел и его нельзя отправлять поверх.
+    // ★ Только эвристика по фактическому прогрессу (стадия/системы/
+    //   планеты/престиж/dustTotal). Время записи серверного сейва здесь НЕ
+    //   решает: сервер мог «прожить» мир уже после нашего действия (cron
+    //   дотянул старый сейв), и по времени облако выглядело бы новее —
+    //   действие игрока пропадало. Если локальный прогресс не меньше
+    //   облачного, dirty-сейв досылается, а не затирается.
     return localIsAhead(cloud, local);
   } catch (e) {
     console.warn('[Sync] сверка с облаком перед отправкой dirty не удалась:', (e && e.message) || e);

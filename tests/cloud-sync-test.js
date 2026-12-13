@@ -926,6 +926,123 @@ function settle() {
     optSync === false && optServer.requests.length === 0,
     'sync=' + optSync + ' requests=' + optServer.requests.length);
 
+  // ═══════════════════════════════════════════════════════════════════
+  // 21. ★ РЕГРЕССИЯ ОТКАТОВ: «сделал действие — оно откатилось»
+  //   Покупка флота/металлов не меняет dustTotal, поэтому старая эвристика
+  //   localIsAhead() считала такой сейв «старым». Здесь проверяем, что 409
+  //   больше НЕ применяет облако поверх свежего локального действия.
+  // ═══════════════════════════════════════════════════════════════════
+  const actNow = Date.now();
+  const actServer = makeServer();
+  actServer.data = {
+    stage: 'system', lastTick: 9, dust: 4000, dustTotal: 500,
+    fleet: {}, metalAmount: 1000,
+  };
+  actServer.saved_at = actNow - 120000; // сервер писал 2 минуты назад
+  actServer.version = 4;
+  const Act = makeDevice(actServer, {
+    knownVersion: 3, // специально устаревшая база: следующий save → 409
+    initialSave: {
+      stage: 'system', lastTick: 2, dust: 4000, dustTotal: 500,
+      fleet: { interceptor: 15 }, metalAmount: 100, savedAtLocal: actNow,
+    },
+  });
+  Act.S.savedAtLocal = actNow;
+  const actRes = await Act.context.window.cloudSaveGame();
+  assert('Свежее действие: 409 не применён к локальному состоянию',
+    actRes.ok === false && actRes.conflict === 'local-ahead',
+    'conflict=' + (actRes && actRes.conflict));
+  assert('Свежее действие: флот не откатился в памяти',
+    Act.S.fleet && Act.S.fleet.interceptor === 15,
+    JSON.stringify(Act.S.fleet));
+  assert('Свежее действие: потраченные металлы не вернулись',
+    Act.S.metalAmount === 100, String(Act.S.metalAmount));
+  const actLocal = JSON.parse(Act.localStorage.getItem(SAVE_KEY));
+  assert('Свежее действие: флот сохранён локально',
+    actLocal.fleet && actLocal.fleet.interceptor === 15,
+    JSON.stringify(actLocal.fleet));
+  assert('Свежее действие: версия взята из 409 как база',
+    Act.localStorage.getItem('accretion_cloud_version') === '4');
+  assert('Свежее действие: dirty остался для досылки',
+    Act.localStorage.getItem('accretion_cloud_dirty') === '1');
+
+  // Досылка с новой базой проходит, и на сервере остаётся именно действие.
+  const resend = await Act.context.window.cloudSaveGame();
+  assert('Свежее действие: досылка принята', resend.ok === true);
+  assert('Свежее действие: на сервере тоже флот 15',
+    actServer.data && actServer.data.fleet && actServer.data.fleet.interceptor === 15,
+    JSON.stringify(actServer.data && actServer.data.fleet));
+  assert('Свежее действие: на сервере металлы 100',
+    actServer.data && actServer.data.metalAmount === 100, String(actServer.data && actServer.data.metalAmount));
+  assert('Свежее действие: dirty снят только после подтверждения',
+    Act.localStorage.getItem('accretion_cloud_dirty') === null);
+
+  // 21б. Обратная сторона: чужое устройство записало ПОЗЖЕ — облако главнее.
+  const anotherNow = Date.now();
+  const otherServer = makeServer();
+  otherServer.data = { stage: 'system', lastTick: 9, dust: 777, dustTotal: 5000, fleet: { cruiser: 2 } };
+  otherServer.saved_at = anotherNow - 30000; // сервер новее нашего действия
+  otherServer.version = 6;
+  const Other = makeDevice(otherServer, {
+    knownVersion: 5,
+    initialSave: {
+      stage: 'system', lastTick: 2, dust: 100, dustTotal: 100,
+      fleet: { interceptor: 15 }, metalAmount: 10,
+      savedAtLocal: anotherNow - 600000, // действие было 10 минут назад
+    },
+  });
+  Other.S.savedAtLocal = anotherNow - 600000;
+  const otherRes = await Other.context.window.cloudSaveGame();
+  assert('Чужое новее: 409 применяет облако',
+    otherRes.ok === false && otherRes.conflict === 'cloud-newer',
+    'conflict=' + (otherRes && otherRes.conflict));
+  assert('Чужое новее: пыль взята из облака', Other.S.dust === 777, String(Other.S.dust));
+
+  // 21в. Старт с dirty-действием новее облака: облако НЕ применяется, сейв досылается.
+  const bootNow = Date.now();
+  const bootServer = makeServer();
+  bootServer.data = { stage: 'galaxy', lastTick: 9, dust: 1000, dustTotal: 1000, fleet: {} };
+  bootServer.saved_at = bootNow - 300000; // 5 минут назад
+  bootServer.version = 5;
+  const Boot = makeDevice(bootServer, {
+    knownVersion: 5,
+    initialSave: {
+      stage: 'galaxy', lastTick: 2, dust: 7777, dustTotal: 7777,
+      fleet: { interceptor: 15 }, metalAmount: 42, savedAtLocal: bootNow,
+    },
+  });
+  Boot.S.savedAtLocal = bootNow;
+  Boot.localStorage.setItem('accretion_cloud_dirty', '1');
+  const bootSync = await Boot.context.window.syncCloudOnStart();
+  assert('Старт: действие новее облака — прогресс не откачен',
+    Boot.S.dust === 7777 && Boot.S.fleet.interceptor === 15, 'dust=' + Boot.S.dust);
+  assert('Старт: действие дослано на сервер',
+    bootServer.data && bootServer.data.dust === 7777 && bootServer.data.fleet.interceptor === 15,
+    'dust=' + (bootServer.data && bootServer.data.dust));
+  assert('Старт: синхронизация сообщила успех', bootSync === true);
+
+  // 21г. Новое действие во время запроса: успех не снимает dirty.
+  const revServer = makeServer();
+  const Rev = makeDevice(revServer, {
+    initialSave: { stage: 'star', lastTick: 1, dust: 10, dustTotal: 10 },
+  });
+  revServer.holdSave = true;
+  const revPromise = Rev.context.window.cloudSaveGame();
+  await settle();
+  Rev.S.dust = 500;
+  Rev.S.savedAtLocal = Date.now();
+  Rev.context.window.__saveRev = (Number(Rev.context.window.__saveRev) || 0) + 1;
+  Rev.localStorage.setItem('accretion_cloud_dirty', '1');
+  revServer.holdSave = false;
+  revServer.releaseHeldSaves();
+  const revRes = await revPromise;
+  assert('Действие во время запроса: ответ не откатил его',
+    Rev.S.dust === 500, String(Rev.S.dust));
+  assert('Действие во время запроса: dirty не снят',
+    Rev.localStorage.getItem('accretion_cloud_dirty') === '1',
+    'res.ok=' + (revRes && revRes.ok));
+
+
 
   console.log('========================================');
   console.log(process.exitCode === 1 ? '❌ Есть падения' : '✅ Все проверки пройдены');

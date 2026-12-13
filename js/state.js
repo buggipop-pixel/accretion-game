@@ -592,6 +592,15 @@ function writeLocalSavePayload(packedPayload) {
   let text;
   try { text = JSON.stringify(packedPayload); }
   catch (e) { return { ok: false, error: e, bytes: 0 }; }
+  // ★ Крупный сейв (галактика на тысячи систем) не оставляем в компании
+  //   дубликата-бэкапа и диагностических логов: вместе они упираются в
+  //   квоту WebView, и основная запись падает. Жертвуем необязательным
+  //   СРАЗУ, до первой попытки — тогда игрок не увидит «не хватает памяти».
+  if (text.length > 400000) {
+    try { localStorage.removeItem('accretion_local_backup'); } catch (e) { /* ignore */ }
+    try { localStorage.removeItem('accretion_debug_log_prev_v1'); } catch (e) { /* ignore */ }
+    try { localStorage.removeItem('accretion_debug_log_v1'); } catch (e) { /* ignore */ }
+  }
   const attempts = [
     null,
     ['accretion_local_backup'],
@@ -617,6 +626,13 @@ function saveGame(opts) {
   // ★ Между подтверждением Вспышки и применением keep (1.5 с) S — гибрид:
   //   stage уже galaxy, но systems/planets ещё старые. Не сохраняем его.
   if (typeof window !== 'undefined' && window.__prestigeInProgress === true) return false;
+  // ★ Номер локальной ревизии. Растёт на КАЖДОМ сохранении и переживает
+  //   только текущую сессию. По нему cloudsave.js понимает, успел ли игрок
+  //   сделать новое действие, пока предыдущий save летел на сервер: если
+  //   успел — ответ 409/успех не имеет права очищать dirty и затирать его.
+  if (typeof window !== 'undefined') {
+    window.__saveRev = (Number(window.__saveRev) || 0) + 1;
+  }
   let ok = true;
   let data = null;
   let payload = null;
@@ -671,6 +687,10 @@ function saveGame(opts) {
       invasions: S.invasions, lastInvasionCheck: S.lastInvasionCheck,
       invasionDebuff: S.invasionDebuff || null,
       saveVersion: S.saveVersion || 0,
+      // ★ Клиентское время последнего локального изменения. Серверный сейв
+      //   новее только если его saved_at больше этого времени (с поправкой
+      //   на смещение часов). Используется для арбитража конфликтов.
+      savedAtLocal: Date.now(),
       activeEvent: S.activeEvent,
       lastEventAt: S.lastEventAt,
       lastRandomEvent: S.lastRandomEvent,
