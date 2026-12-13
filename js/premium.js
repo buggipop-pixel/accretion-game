@@ -536,16 +536,34 @@ function showChestResult(prime, opts) {
   }
 
   saveGame();
+
+  // ★ Подтверждение выдачи: явно говорим, ЧТО получено и ЧТО оно даёт.
+  //   Текст эффекта строится из bonus (js/prime.js) — врать не может.
+  const resultKey = (isUpgrade && newPrimeKey) ? newPrimeKey : prime.objectKey;
+  const resultObj = PRIME_OBJECTS[resultKey] || {};
+  const effectLines = (typeof primeEffectLines === 'function') ? primeEffectLines(resultKey) : [];
+  const effectHtml = effectLines.length
+    ? '<div class="modal-sub" style="margin-top:10px; color:#b9a8ff; line-height:1.55; text-align:left;">' +
+        effectLines.map(function (l) { return '• ' + l; }).join('<br>') + '</div>'
+    : '';
+  const mergeNote = isUpgrade
+    ? '<div class="modal-sub" style="margin-top:6px; color:#8b7fd4;">Два одинаковых объекта слились в один — ранг выше.</div>'
+    : '<div class="modal-sub" style="margin-top:6px; color:#7ee0a8;">Объект уже в вашей коллекции Прайма.</div>';
+  const stackNote = '<div class="modal-sub" style="margin-top:6px; color:#8b7fd4;">Бонусы всех Прайм-объектов складываются с затуханием — в сумме не больше +150% к доходу.</div>';
+
   const card = document.getElementById('modalCard');
   card.innerHTML = `
-    <div class="modal-title">🎁 Сундук открыт!</div>
+    <div class="modal-title">🎁 ${isUpgrade ? 'Слияние Прайм-объектов' : 'Получен Прайм-объект'}</div>
     <div class="info-box" style="text-align:center; padding:20px; position:relative;">
       <canvas id="chestCanvas" style="width:200px; height:200px; margin:0 auto;"></canvas>
-      <div class="choice-name" style="color:#ffcc55; font-size:22px; margin-top:10px;" id="chestTitle">${isUpgrade ? 'Слияние!' : prime.objectName}</div>
-      <div class="choice-desc" style="margin-top:4px;" id="chestDesc">${isUpgrade ? upgradeText : prime.name}</div>
+      <div class="choice-name" style="color:#ffcc55; font-size:22px; margin-top:10px;" id="chestTitle">${resultObj.name || prime.objectName}</div>
+      <div class="choice-desc" style="margin-top:4px;" id="chestDesc">${isUpgrade ? upgradeText : (prime.name || '')}</div>
+      ${effectHtml}
+      ${mergeNote}
+      ${stackNote}
       ${(!free && !isUpgrade) ? '<div class="modal-sub" style="margin-top:6px; color:#7ee0a8;">После Вспышки эта система станет родной</div>' : ''}
     </div>
-    <button class="stars-btn" onclick="document.getElementById('modal').classList.remove('show'); updateUI();">Отлично</button>
+    <button class="stars-btn" onclick="document.getElementById('modal').classList.remove('show'); updateUI();">✅ Принять</button>
   `;
   document.getElementById('modal').classList.add('show');
 
@@ -1194,3 +1212,77 @@ function toggleFleet(returnTo) {
 }
 window.buyShip = buyShip;
 window.toggleFleet = toggleFleet;
+// ─── ПОДТВЕРЖДЕНИЕ ВЫДАЧИ ПРАЙМА ────────────────────────────────
+// "Тихие" источники (админка, облако, перенос сейва) раньше давали объект
+// без единого слова. Теперь показываем такое же честное подтверждение,
+// как у сундука: что получено и что оно даёт.
+let _primeAwardQueue = [];
+let _primeAwardShowing = false;
+
+function primeAwardQueueSize() {
+  return _primeAwardQueue.length;
+}
+
+function queuePrimeAward(keys) {
+  if (!Array.isArray(keys) || !keys.length) return 0;
+  const valid = keys.filter(function (k) {
+    return typeof k === 'string' && PRIME_OBJECTS && PRIME_OBJECTS[k];
+  });
+  if (!valid.length) return 0;
+  _primeAwardQueue = _primeAwardQueue.concat(valid);
+  flushPrimeAwardQueue();
+  return valid.length;
+}
+window.queuePrimeAward = queuePrimeAward;
+
+function flushPrimeAwardQueue() {
+  if (_primeAwardShowing || !_primeAwardQueue.length) return false;
+  const modal = document.getElementById('modal');
+  const card = document.getElementById('modalCard');
+  // Не перебиваем открытое окно: покажем, когда игрок закроет его.
+  if (!modal || !card || modal.classList.contains('show')) return false;
+
+  const key = _primeAwardQueue.shift();
+  const obj = PRIME_OBJECTS[key];
+  const lines = (typeof primeEffectLines === 'function') ? primeEffectLines(key) : [];
+  const effectHtml = lines.length
+    ? lines.map(function (l) { return '• ' + l; }).join('<br>')
+    : '• Бонус к доходу';
+
+  _primeAwardShowing = true;
+  card.innerHTML = `
+    <div class="modal-title">👑 Получен Прайм-объект</div>
+    <div class="info-box" style="text-align:center; padding:18px;">
+      <div class="choice-name" style="color:#ffcc55; font-size:22px;">${obj.name}</div>
+      <div class="modal-sub" style="margin-top:4px; color:#8b7fd4;">Выдан поддержкой — уже в вашей коллекции</div>
+      <div class="modal-sub" style="margin-top:10px; color:#b9a8ff; line-height:1.55; text-align:left;">${effectHtml}</div>
+      <div class="modal-sub" style="margin-top:6px; color:#8b7fd4;">Бонусы всех Прайм-объектов складываются с затуханием — в сумме не больше +150% к доходу.</div>
+    </div>
+    <button class="stars-btn" id="primeAwardAccept">✅ Принять</button>
+  `;
+  modal.classList.add('show');
+
+  const btn = document.getElementById('primeAwardAccept');
+  function close() {
+    modal.classList.remove('show');
+    _primeAwardShowing = false;
+    if (typeof updateUI === 'function') updateUI();
+    // Следующая выдача, если была пачка.
+    if (_primeAwardQueue.length) setTimeout(flushPrimeAwardQueue, 120);
+  }
+  if (btn) btn.addEventListener('click', close);
+  return true;
+}
+window.flushPrimeAwardQueue = flushPrimeAwardQueue;
+
+// Подсказка в списке систем: «Система · +50% энергии».
+function primeSystemSubtitle(sys) {
+  if (!sys) return '';
+  const pd = (typeof primeDataOfSystem === 'function') ? primeDataOfSystem(sys) : (sys.primeData || null);
+  const key = pd && pd.objectKey;
+  if (!key) return '';
+  const short = (typeof primeEffectShort === 'function') ? primeEffectShort(key) : '';
+  const name = pd.objectName || (PRIME_OBJECTS[key] && PRIME_OBJECTS[key].name) || '';
+  return short ? (name + ' · ' + short) : name;
+}
+window.primeSystemSubtitle = primeSystemSubtitle;

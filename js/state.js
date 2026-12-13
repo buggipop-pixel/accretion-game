@@ -403,6 +403,18 @@ function switchToSystem(idx) {
   if (idx === S.activeSystemIdx) return false;
   if (idx < 0) return false;
 
+  // ★ Пока формируется РОДНАЯ система, другие системы не открываем: все
+  //   квесты и цели привязаны к родной, даже если игрок уже получил Прайм.
+  const FORMATION_STAGES = { cloud: 1, condense: 1, protostar: 1, firstPlanet: 1 };
+  // Во время Вспышки стадия на миг возвращается к 'cloud' — не мешаем престижу.
+  const prestigeAnim = !!(window.__prestigeInProgress || (S.vis && S.vis.prestigeAnim));
+  if (idx !== 0 && !prestigeAnim && FORMATION_STAGES[S.stage]) {
+    if (typeof toast === 'function') {
+      toast('Сначала родная система', 'Квесты идут в родной системе — переключение откроется на фазе «Система»');
+    }
+    return false;
+  }
+
   const currentData = {
     name: S.systemName,
     starType: S.starType,
@@ -426,6 +438,10 @@ function switchToSystem(idx) {
     S.planets = home.planets;
     S.systemIncomeBonus = home.incomeBonus || 0;
     S.primeSystem = home.isPrime ? home.primeData : null;
+    if (S.primeSystem && typeof primeEffectText === 'function' && typeof toast === 'function') {
+      const homeEffect = primeEffectText(S.primeSystem.objectKey);
+      if (homeEffect) toast('👑 ' + (S.primeSystem.objectName || 'Прайм-объект'), homeEffect);
+    }
     S.activeSystemDamagedUntil = Number(home.damagedUntil) || 0;
     S.activeSystemIdx = 0;
     S.panX = 0; S.panY = 0; S.zoom = 1; S.rotation = 0; S.tiltX = 0; S.tiltY = 0;
@@ -449,6 +465,12 @@ function switchToSystem(idx) {
   S.primeSystem = target.isPrime ? target.primeData : null;
   S.activeSystemDamagedUntil = Number(target.damagedUntil) || 0;
   S.activeSystemIdx = idx;
+  // ★ При переходе в Прайм-систему напоминаем, что даёт её объект:
+  //   раньше бонус было никак не узнать из игры.
+  if (S.primeSystem && typeof primeEffectText === 'function' && typeof toast === 'function') {
+    const effect = primeEffectText(S.primeSystem.objectKey);
+    if (effect) toast('👑 ' + (S.primeSystem.objectName || 'Прайм-объект'), effect);
+  }
   S.panX = 0; S.panY = 0; S.zoom = 1; S.rotation = 0; S.tiltX = 0; S.tiltY = 0;
   if (typeof updateSystemSwitcher === 'function') updateSystemSwitcher();
   if (typeof updateUI === 'function') updateUI();
@@ -1046,6 +1068,17 @@ function loadGame(localDataOverride) {
     if (typeof S.playerName !== 'string') S.playerName = '';
     if (!S.storageLevels) S.storageLevels = { dust: 1, energy: 1, civ: 1 };
     if (!S.storageProgress) S.storageProgress = { dust: 0, energy: 0, civ: 0 };
+    // ★ Старые цены были ниже: вложенное могло превышать текущую стоимость.
+    //   Без потолка «осталось вложить» уходило в минус (−42 993 387 ⚡).
+    try {
+      ['dust', 'energy', 'civ'].forEach(function (res) {
+        const lvl = Math.max(1, Number(S.storageLevels[res]) || 1);
+        const cost = (typeof storageUpgradeCost === 'function') ? storageUpgradeCost(res, lvl) : 0;
+        const poured = Number(S.storageProgress[res]) || 0;
+        if (cost > 0 && poured > cost) S.storageProgress[res] = cost;
+        if (!isFinite(S.storageProgress[res]) || S.storageProgress[res] < 0) S.storageProgress[res] = 0;
+      });
+    } catch (e) { /* не критично */ }
     if (!S.boosters) S.boosters = { incomeUntil: 0 };
     S.chestInventory = normalizeChestInventory(S.chestInventory);
     // ─── 2. Вторжения ───
