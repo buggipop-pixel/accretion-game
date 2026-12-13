@@ -524,7 +524,22 @@
     return !!(S && S.tut && S.tut.done && S.tut.done[id]);
   }
 
+  // ★ Пока формируется РОДНАЯ система (облако → первая планета), квесты
+  //   обучения не должны перескакивать в системные/галактические главы.
+  //   Иначе бесплатный Прайм (сразу +1 система) ломает порядок: игрок
+  //   видит «переключение систем» и галактику раньше, чем планету.
+  var FORMATION_STAGES = { cloud: 1, condense: 1, protostar: 1, firstPlanet: 1 };
+  function inFormationStage() {
+    return !!(S && FORMATION_STAGES[S.stage]);
+  }
+  function chapterFitsStage(ch) {
+    if (!inFormationStage()) return true;
+    return ch === 'start' || ch === 'cloud' || ch === 'condense' ||
+      ch === 'protostar' || ch === 'firstPlanet';
+  }
+
   function whenStep(st) {
+    if (!chapterFitsStage(st.ch)) return false;
     if (!st.when) return true;
     try { return !!st.when(S); } catch (e) { return false; }
   }

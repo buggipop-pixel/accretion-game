@@ -403,6 +403,16 @@ function switchToSystem(idx) {
   if (idx === S.activeSystemIdx) return false;
   if (idx < 0) return false;
 
+  // ★ Пока формируется РОДНАЯ система, другие системы не открываем: все
+  //   квесты и цели привязаны к родной, даже если игрок уже получил Прайм.
+  const FORMATION_STAGES = { cloud: 1, condense: 1, protostar: 1, firstPlanet: 1 };
+  if (idx !== 0 && FORMATION_STAGES[S.stage]) {
+    if (typeof toast === 'function') {
+      toast('Сначала родная система', 'Квесты идут в родной системе — переключение откроется на фазе «Система»');
+    }
+    return false;
+  }
+
   const currentData = {
     name: S.systemName,
     starType: S.starType,
@@ -1056,6 +1066,17 @@ function loadGame(localDataOverride) {
     if (typeof S.playerName !== 'string') S.playerName = '';
     if (!S.storageLevels) S.storageLevels = { dust: 1, energy: 1, civ: 1 };
     if (!S.storageProgress) S.storageProgress = { dust: 0, energy: 0, civ: 0 };
+    // ★ Старые цены были ниже: вложенное могло превышать текущую стоимость.
+    //   Без потолка «осталось вложить» уходило в минус (−42 993 387 ⚡).
+    try {
+      ['dust', 'energy', 'civ'].forEach(function (res) {
+        const lvl = Math.max(1, Number(S.storageLevels[res]) || 1);
+        const cost = (typeof storageUpgradeCost === 'function') ? storageUpgradeCost(res, lvl) : 0;
+        const poured = Number(S.storageProgress[res]) || 0;
+        if (cost > 0 && poured > cost) S.storageProgress[res] = cost;
+        if (!isFinite(S.storageProgress[res]) || S.storageProgress[res] < 0) S.storageProgress[res] = 0;
+      });
+    } catch (e) { /* не критично */ }
     if (!S.boosters) S.boosters = { incomeUntil: 0 };
     S.chestInventory = normalizeChestInventory(S.chestInventory);
     // ─── 2. Вторжения ───

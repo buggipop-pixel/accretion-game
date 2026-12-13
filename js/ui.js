@@ -663,13 +663,27 @@ function pourStorage(res, part) {
 
   const pay = _storagePayInfo(res);
   const cost = storageUpgradeCost(res, lvl);
-  const poured = S.storageProgress[res] || 0;
-  const remaining = cost - poured;
+  // ★ Вложенное ограничиваем стоимостью: после ребаланса цен прогресс мог
+  //   оказаться больше цены, «осталось» становилось отрицательным, и игрок
+  //   получал «Недостаточно энергии: осталось вложить −42 993 387 ⚡».
+  const pouredRaw = Number(S.storageProgress[res]) || 0;
+  const poured = Math.min(pouredRaw, cost);
+  const remaining = Math.max(0, cost - poured);
 
-  const want = (part === 'max') ? remaining : Math.floor(cost * part);
-  // ★ Платим СВОИМ ресурсом: пыль / энергия / цивилизация (не только пылью).
+  // ★ Прогресс уже закрыт — просто поднимаем уровень без списаний.
+  if (remaining <= 0) {
+    S.storageProgress[res] = 0;
+    S.storageLevels[res] = lvl + 1;
+    toast('Хранилище улучшено! 🎉', namesTitle(res) + ': уровень ' + S.storageLevels[res]);
+    if (typeof playSFX === 'function') playSFX('ui_levelup');
+    saveGame();
+    updateUI();
+    openStorageModal(res);
+    return;
+  }
+
   const balance = Math.max(0, Number(S[pay.field]) || 0);
-  const amount = Math.floor(Math.min(want, remaining, balance));
+  const amount = Math.floor(Math.min(part === 'max' ? remaining : Math.floor(cost * part), remaining, balance));
 
   if (amount <= 0) {
     if (typeof playSFX === 'function') playSFX('ui_error');
