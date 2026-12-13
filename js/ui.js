@@ -876,10 +876,7 @@ function updateSystemSwitcher() {
 
     html += `<button class="sys-dropdown-item ${S.activeSystemIdx === s.idx && S.stage === 'system' ? 'active' : ''}" onclick="${action}">
       ${iconHTML}
-      <span style="flex:1; text-align:left;">${s.name}${s.damaged ? ' <span style="color:#ff5e5e;">☠️</span>' : ''}${
-        (s.isPrime && s.primeData) ? '<br><span style="font-size:11px;color:#8b7fd4;">' +
-          ((typeof primeEffectShort === 'function' ? primeEffectShort(s.primeData.objectKey) : '') || 'Прайм-объект') + '</span>' : ''
-      }</span>
+      <span style="flex:1; text-align:left;">${s.name}${s.damaged ? ' <span style="color:#ff5e5e;">☠️</span>' : ''}</span>
     </button>`;
   }
 

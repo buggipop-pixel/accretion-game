@@ -7,60 +7,20 @@ const PRIME_ROOT = ['Дракона', 'Феникса', 'Ориона', 'Леб�
 const PRIME_SUFFIX = ['Прайм', 'Ультима', 'Нексус', 'Альфа', 'Омега', 'Зенит', 'Апекс', 'Вертекс'];
 
 const PRIME_OBJECTS = {
-  // ★ ВАЖНО: бонус работает только теми ключами, которые реально читает
-  //   экономика/престиж: allMult, dustMult, energyMult, keepSystems.
-  //   Раньше у части объектов стояли «мёртвые» поля (planetHP, autoClick,
-  //   offlineMult, rareChance, incomePerHour) — они нигде не читались,
-  //   и объект фактически ничего не давал. Теперь у каждого есть эффект.
   blackHole:  { name: 'Чёрная дыра',         icon: 'blackHole',  bonus: { dustMult: 0.25 },   absorbRadius: 150 },
   massiveBH:  { name: 'Массивная ЧД',         icon: 'massiveBH',  bonus: { dustMult: 0.50 },   absorbRadius: 200 },
   superBH:    { name: 'Сверхмассивная ЧД',    icon: 'superBH',    bonus: { dustMult: 1.00 },   absorbRadius: 260 },
   quasar:     { name: 'Квазар',               icon: 'quasar',     bonus: { allMult: 0.30 },    absorbRadius: 130 },
   pulsar:     { name: 'Пульсар',              icon: 'pulsar',     bonus: { energyMult: 0.50 }, absorbRadius: 100 },
-  magnetar:   { name: 'Магнетар',             icon: 'magnetar',   bonus: { energyMult: 0.70 }, absorbRadius: 120 },
+  magnetar:   { name: 'Магнетар',             icon: 'magnetar',   bonus: { planetHP: 2.0 },    absorbRadius: 120 },
   wormhole:   { name: 'Малая кротовая нора', icon: 'wormhole', bonus: { keepSystems: 0.2 }, absorbRadius: 90  },
   wormhole2:  { name: 'Кротовая нора', icon: 'wormhole', bonus: { keepSystems: 0.3 }, absorbRadius: 120 },
   wormhole3:  { name: 'Гигантская кротовая нора', icon: 'wormhole', bonus: { keepSystems: 0.5 }, absorbRadius: 150 },
-  darkMatter: { name: 'Тёмная материя',       icon: 'darkMatter', bonus: { allMult: 0.10 },    absorbRadius: 0 },
-  gravLens:   { name: 'Гравитационная линза', icon: 'gravLens',   bonus: { dustMult: 0.15 },   absorbRadius: 0 },
-  quarkVoid:  { name: 'Кварковый войд',       icon: 'quarkVoid',  bonus: { dustMult: 0.10 },   absorbRadius: 220 },
-  primeBH:    { name: 'Первичная ЧД',         icon: 'primeBH',    bonus: { allMult: 0.60 },    absorbRadius: 300 },
+  darkMatter: { name: 'Тёмная материя',       icon: 'darkMatter', bonus: { incomePerHour: 0.005 }, absorbRadius: 0 },
+  gravLens:   { name: 'Гравитационная линза', icon: 'gravLens',   bonus: { autoClick: 2 },     absorbRadius: 0 },
+  quarkVoid:  { name: 'Кварковый войд',       icon: 'quarkVoid',  bonus: { offlineMult: 2.0, capPenalty: 0.2 }, absorbRadius: 220 },
+  primeBH:    { name: 'Первичная ЧД',         icon: 'primeBH',    bonus: { rareChance: 0.05 }, absorbRadius: 300 },
 };
-
-// Какие ключи бонуса игра поддерживает на самом деле.
-const PRIME_BONUS_KEYS = ['allMult', 'dustMult', 'energyMult', 'keepSystems'];
-
-// Короткое «что даёт» — строим ИЗ данных бонуса, чтобы текст не врал
-// при будущих правках баланса.
-function primeEffectLines(objectKey) {
-  const obj = PRIME_OBJECTS[objectKey];
-  if (!obj) return [];
-  const b = obj.bonus || {};
-  const pct = function (v) { return Math.round(Number(v) * 100); };
-  const lines = [];
-  if (b.allMult) lines.push('+' + pct(b.allMult) + '% ко всем доходам');
-  if (b.dustMult) lines.push('+' + pct(b.dustMult) + '% к добыче пыли');
-  if (b.energyMult) lines.push('+' + pct(b.energyMult) + '% к выработке энергии');
-  if (b.keepSystems) lines.push('Сохраняет ' + pct(b.keepSystems) + '% систем после Вспышки');
-  return lines;
-}
-
-function primeEffectText(objectKey) {
-  return primeEffectLines(objectKey).join(' · ');
-}
-
-// Краткая строка для списков/подсказок: «Пульсар · +50% энергии».
-function primeEffectShort(objectKey) {
-  const obj = PRIME_OBJECTS[objectKey];
-  if (!obj) return '';
-  const b = obj.bonus || {};
-  const pct = function (v) { return Math.round(Number(v) * 100); };
-  if (b.allMult) return '+' + pct(b.allMult) + '% ко всему';
-  if (b.dustMult) return '+' + pct(b.dustMult) + '% пыли';
-  if (b.energyMult) return '+' + pct(b.energyMult) + '% энергии';
-  if (b.keepSystems) return '+' + pct(b.keepSystems) + '% систем';
-  return '';
-}
 
 // ★ Реликвии Прайма: чем выше ранг, тем ценнее объект.
 // Используется престижем, чтобы сохранить ЛУЧШУЮ Прайм-систему
@@ -1055,9 +1015,5 @@ window.drawPrimeMain = drawPrimeMain;
 window.PRIME_OBJECT_RARITY = PRIME_OBJECT_RARITY;
 window.primeObjectRank = primeObjectRank;
 window.primeMergeUpgrade = primeMergeUpgrade;
-window.primeEffectLines = primeEffectLines;
-window.primeEffectText = primeEffectText;
-window.primeEffectShort = primeEffectShort;
-window.PRIME_BONUS_KEYS = PRIME_BONUS_KEYS;
 window.mergeDuplicatePrimeSystems = mergeDuplicatePrimeSystems;
 window.mergeDuplicatePrimesInSave = mergeDuplicatePrimesInSave;

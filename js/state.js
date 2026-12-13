@@ -426,10 +426,6 @@ function switchToSystem(idx) {
     S.planets = home.planets;
     S.systemIncomeBonus = home.incomeBonus || 0;
     S.primeSystem = home.isPrime ? home.primeData : null;
-    if (S.primeSystem && typeof primeEffectText === 'function' && typeof toast === 'function') {
-      const homeEffect = primeEffectText(S.primeSystem.objectKey);
-      if (homeEffect) toast('👑 ' + (S.primeSystem.objectName || 'Прайм-объект'), homeEffect);
-    }
     S.activeSystemDamagedUntil = Number(home.damagedUntil) || 0;
     S.activeSystemIdx = 0;
     S.panX = 0; S.panY = 0; S.zoom = 1; S.rotation = 0; S.tiltX = 0; S.tiltY = 0;
@@ -453,12 +449,6 @@ function switchToSystem(idx) {
   S.primeSystem = target.isPrime ? target.primeData : null;
   S.activeSystemDamagedUntil = Number(target.damagedUntil) || 0;
   S.activeSystemIdx = idx;
-  // ★ При переходе в Прайм-систему напоминаем, что даёт её объект:
-  //   раньше бонус было никак не узнать из игры.
-  if (S.primeSystem && typeof primeEffectText === 'function' && typeof toast === 'function') {
-    const effect = primeEffectText(S.primeSystem.objectKey);
-    if (effect) toast('👑 ' + (S.primeSystem.objectName || 'Прайм-объект'), effect);
-  }
   S.panX = 0; S.panY = 0; S.zoom = 1; S.rotation = 0; S.tiltX = 0; S.tiltY = 0;
   if (typeof updateSystemSwitcher === 'function') updateSystemSwitcher();
   if (typeof updateUI === 'function') updateUI();

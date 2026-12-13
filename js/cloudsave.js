@@ -745,26 +745,6 @@ function mergeChestInventory(localArr, cloudArr) {
   return out;
 }
 
-// ★ Список Прайм-объектов в живом S (активный + остальные системы).
-//   Нужен, чтобы отличить «выдали новый объект» от «просто открыли сейв».
-function collectPrimeKeysSnapshot() {
-  const keys = [];
-  if (typeof S === 'undefined' || !S) return keys;
-  const push = function (data) {
-    const key = data && data.objectKey ? String(data.objectKey) : null;
-    if (key) keys.push(key);
-  };
-  push(S.primeSystem);
-  const list = Array.isArray(S.otherSystems) ? S.otherSystems : [];
-  for (let i = 0; i < list.length; i++) {
-    const sys = list[i];
-    if (!sys) continue;
-    if (i === (Number(S.activeSystemIdx) || 0) && S.primeSystem) continue;
-    push(typeof primeDataOfSystem === 'function' ? primeDataOfSystem(sys) : (sys.primeData || sys.primeSystem));
-  }
-  return keys;
-}
-
 // ★ Только чтение облачного сейва: не применяет его и не трогает версию.
 //   Нужно перед пушем dirty-сейва — забрать выдачи админа/поддержки.
 async function fetchCloudSaveRaw() {
@@ -1521,10 +1501,6 @@ async function cloudClearlyAhead(initData) {
 function applyCloudSaveToRuntime(cloudData) {
   if (!cloudData || typeof cloudData !== 'object') return false;
 
-  // ★ Снимок Прайм-объектов ДО применения: выдачи админки/облака раньше
-  //   приходили молча — теперь по ним показывается подтверждение.
-  const primesBefore = collectPrimeKeysSnapshot();
-  const hadLocalSave = !!readLocalSave();
   // ★ Сначала сливаем с локальным сейвом «приобретённое» (флот, автоборона,
   //   бустер, системы, настройки): устаревшее облако не должно откатывать
   //   покупки. Локальным источником берём живую S, а без неё — сохранённый сейв.
@@ -1549,19 +1525,6 @@ function applyCloudSaveToRuntime(cloudData) {
     console.warn('[CloudSave] loadGame упал, применяем сейв напрямую:', e);
     try { Object.assign(S, cloudData); } catch (e2) { return false; }
   }
-  // ★ Уведомляем о НОВЫХ Прайм-объектах из облака (админка/поддержка).
-  //   На чистой установке не спамим: там всё в первый раз — и так видно.
-  try {
-    const primesAfter = collectPrimeKeysSnapshot();
-    const fresh = primesAfter.filter(function (k) { return primesBefore.indexOf(k) === -1; });
-    if (hadLocalSave && fresh.length) {
-      if (fresh.length <= 5 && typeof queuePrimeAward === 'function') {
-        queuePrimeAward(fresh);
-      } else if (typeof toast === 'function') {
-        toast('👑 Новые Прайм-объекты', 'Из облака получено: ' + fresh.length);
-      }
-    }
-  } catch (e) { /* не критично */ }
 
   // ★ Локальный выбор звука сильнее облачного: облачный settings.sound=true
   //   не должен включать звук, который игрок выключил на этом устройстве.
