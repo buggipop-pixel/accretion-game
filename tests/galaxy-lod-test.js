@@ -279,17 +279,32 @@ async function testNoChainFlareAfterBigPrestige() {
   parsed.prestigeLevel = 10;
   parsed.prestigeCatchupCount = 2;
   parsed.prestigeCatchupMilestone = 900;
+  parsed.galaxies = 10;
   context.localStorage.getItem = () => JSON.stringify(parsed);
   vm.runInContext('loadGame()', context);
   context.localStorage.getItem = prevGet;
   assert('Загрузка: уровень очищен от догоняющих (10 − 2 = 8)',
     S.prestigeLevel === 8, String(S.prestigeLevel));
+  assert('Загрузка: «Галактика» синхронизирована с уровнем (8 + 1 = 9)',
+    S.galaxies === 9, String(S.galaxies));
   assert('Загрузка: поля догоняющих обнулены',
     S.prestigeCatchupCount === 0 && S.prestigeCatchupMilestone === 0);
   assert('Загрузка: требование-пол сохраняется',
     S.prestigeRequirementFloor === 1200, String(S.prestigeRequirementFloor));
   assert('Загрузка: сид галактики сохраняется',
     S.galaxySeed === 777123, String(S.galaxySeed));
+
+  // Уже мигрированный сейв: догоняющие обнулены, но «Галактика» осталась старой.
+  parsed.prestigeLevel = 19;
+  parsed.prestigeCatchupCount = 0;
+  parsed.prestigeCatchupMilestone = 0;
+  parsed.galaxies = 23;
+  context.localStorage.getItem = () => JSON.stringify(parsed);
+  vm.runInContext('loadGame()', context);
+  context.localStorage.getItem = prevGet;
+  assert('Загрузка: устаревшая «Галактика» лечится (23 → 20 при уровне 19)',
+    S.prestigeLevel === 19 && S.galaxies === 20,
+    S.prestigeLevel + '/' + S.galaxies);
 }
 // ─── Строгая лестница: одна Вспышка на ступень, без догоняющих ───
 function testStrictPrestigeLadder() {

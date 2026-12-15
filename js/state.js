@@ -1124,7 +1124,16 @@ function loadGame(localDataOverride) {
     } else {
       S.prestigeRequirementFloor = Math.ceil(S.prestigeRequirementFloor);
     }
-    if (typeof S.galaxies !== 'number') S.galaxies = 1;
+    // ★ Номер галактики должен совпадать с лестницей престижа: «Галактика N»
+    //   соответствует prestigeLevel = N - 1. Миграция догоняющих Вспышек
+    //   уменьшала prestigeLevel, но не galaxies — из-за этого шапка показывала
+    //   «Галактика 23» при реальном уровне 19. Лечим и уже мигрированные сейвы.
+    const _expectedGalaxies = Math.max(1, Math.floor(Number(S.prestigeLevel) || 0) + 1);
+    if (typeof S.galaxies !== 'number' || !isFinite(S.galaxies) || S.galaxies < 1) {
+      S.galaxies = _expectedGalaxies;
+    } else {
+      S.galaxies = Math.min(Math.floor(S.galaxies), _expectedGalaxies);
+    }
     // ★ Валидируем форму мира: неизвестное значение (старый/битый сейв)
     //   откатываем к спирали, чтобы раскладка и подписи не расходились.
     if (!S.galaxyForm || typeof S.galaxyForm !== 'string') S.galaxyForm = 'spiral';
