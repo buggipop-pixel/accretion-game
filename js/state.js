@@ -1408,6 +1408,8 @@ function resetGame() {
   } catch (e) { /* ignore */ }
   // ★ Метка переживает location.reload(), чтобы syncCloudOnStart() не вернул старый сейв
   try { localStorage.setItem('accretion_reset_pending', '1'); } catch (e) { /* ignore */ }
+  // ★ Чистый сейв обязан уйти в облако даже если игрок сразу закроет игру.
+  if (typeof markCloudDirty === 'function') markCloudDirty();
   localStorage.removeItem(SAVE_KEY);
   resetStateValues();
   setTimeout(function() { location.reload(); }, 50);

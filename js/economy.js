@@ -913,7 +913,7 @@ function tickCiv(dt) {
 //  ЖИВОЙ ПРОГРЕСС
 //  (раньше назывался «офлайн»: мир идёт и без игрока, без отдельного режима)
 // ═══════════════════════════════════════════════════════════════
-function applyOfflineProgress(fromTick, nowOverride) {
+function applyOfflineProgress(fromTick, nowOverride, opts) {
   const now = (typeof nowOverride === 'number' && isFinite(nowOverride)) ? nowOverride : Date.now();
   // ★ fromTick позволяет зафиксировать время отсутствия ДО ежедневного сброса
   //   и проверки достижений: они могут вызвать saveGame(), но lastTick уже снят.
@@ -1029,7 +1029,9 @@ function applyOfflineProgress(fromTick, nowOverride) {
   //   тому же интервалу (offlineAttackInterval = 3 ч), что и раньше.
   //   Короткий серверный тик (5 мин) больше не «съедает» окно атаки:
   //   остаток хранится в worldAttackAccumSec до следующего тика.
-  if (S.stage === 'system' || S.stage === 'galaxy') {
+  // opts.skipInvasions — серверный live-цикл сам ведёт активные эскадры
+  // (js/invasions.js: tickInvasions), поэтому пакетную офлайн-волну не дублируем.
+  if (!(opts && opts.skipInvasions) && (S.stage === 'system' || S.stage === 'galaxy')) {
     const attackIntervalSec = Math.max(60,
       (Number(INVASION_CFG.offlineAttackInterval) || 3 * 3600 * 1000) / 1000);
     const accum = Math.max(0, Number(S.worldAttackAccumSec) || 0) + elapsedSec;

@@ -328,17 +328,29 @@ async function applyAccountReset(initData) {
   return acked;
 }
 // ★ Сброс прогресса в процессе? (флаг живёт в памяти и переживает перезагрузку в localStorage)
-function isResetInProgress() {
+// Активный сброс прямо сейчас (до перезагрузки): любые сохранения блокируем.
+function isResettingNow() {
   try {
     if (window.isResetting) return true;
     if (typeof S !== 'undefined' && S && S.isResetting) return true;
     if (window.S && window.S.isResetting) return true;
   } catch (e) { /* ignore */ }
+  return false;
+}
+
+// После перезагрузки остаётся метка «нужно залить чистый сейв»: пока она
+// есть, облако нельзя применять (иначе старый прогресс вернётся), но сам
+// чистый сейв отправлять можно и нужно.
+function hasPendingProgressReset() {
   try {
     return localStorage.getItem(CLOUD_RESET_FLAG) === '1';
   } catch (e) {
     return false;
   }
+}
+
+function isResetInProgress() {
+  return isResettingNow() || hasPendingProgressReset();
 }
 
 // ★ Локальный сейв может быть в компактном формате (sp=2, state.js).
@@ -1115,7 +1127,7 @@ async function postCloudSave(body, keepalive) {
 // ─── Сохранить в облако ─────────────────────────────────────────
 async function cloudSaveGame(options) {
   if (!CLOUD_ENABLED) return { ok: false, error: 'cloud-disabled' };
-  if (isResetInProgress()) return { ok: false, error: 'resetting' }; // ★ не сохраняем во время сброса
+  if (isResettingNow()) return { ok: false, error: 'resetting' }; // ★ не сохраняем во время сброса
   const initData = getTgInitData();
   if (!initData) return { ok: false, error: 'not-telegram' };
   // Параллельные сохранения не нужны: сервер всё равно ответит 409/429.
@@ -1165,7 +1177,10 @@ async function cloudSaveGame(options) {
 
     const baseVersion = getCloudVersion();
     // ★ Тело собираем ОДИН раз: размер нужен, чтобы решить про keepalive.
-    const body = JSON.stringify({ initData, saveData, baseVersion });
+    const body = JSON.stringify({
+      initData, saveData, baseVersion,
+      reset: hasPendingProgressReset(),
+    });
     const bodyBytes = utf8ByteLength(body);
     const keepalive = wantKeepalive && canUseKeepalive(bodyBytes);
     if (wantKeepalive && !keepalive) {
@@ -1182,6 +1197,16 @@ async function cloudSaveGame(options) {
       const serverVersion = cloudVersionFrom(conflict);
       // ★ Версию двигаем только вместе с фактическим применением/ретраем.
       //   Иначе pollCloudVersion навсегда пропустит это облако.
+      // ★ Мы только что сбросили прогресс: старый облачный сейв применять
+      //   нельзя ни при каком раскладе — берём серверную версию как базу
+      //   и досылаем чистый сейв (сервер примет его с reset:true).
+      if (hasPendingProgressReset()) {
+        console.warn('[Save] 409 во время сброса — перезаписываем облако чистым сейвом v' + serverVersion);
+        setCloudVersion(serverVersion);
+        markCloudDirty();
+        scheduleCloudRetry(CLOUD_SAVE_MIN_INTERVAL_MS);
+        return { ok: false, conflict: 'reset-override', version: serverVersion };
+      }
 
       // ★ Аудит «оплаченных возможностей» больше не откатывает прогресс:
       // планеты/системы и кошелёк остаются у игрока. Просто досылаем сейв.
@@ -1319,6 +1344,8 @@ async function cloudSaveGame(options) {
     _cloudNetworkFailStreak = 0; // успешная запись — ретраи больше не нужны
     // Чистый сейв после сброса успешно записан — снова разрешаем синхронизацию.
     try { sessionStorage.removeItem(CLOUD_RESET_SKIP_KEY); } catch (e) { /* ignore */ }
+    // Чистый сейв дошёл до сервера — метка сброса больше не нужна.
+    try { localStorage.removeItem(CLOUD_RESET_FLAG); } catch (e) { /* ignore */ }
     console.log('[Save] облако: сохранено v' + ((r && r.version) || '?') +
       ', bytes=' + bodyBytes + ', keepalive=' + keepalive);
     return { ok: true, saved_at: r && r.saved_at, clamped: r && r.clamped };
@@ -1383,7 +1410,7 @@ function scheduleNetworkRetry() {
 
 function autoSaveToCloud(force, useKeepalive, opts) {
   try {
-    if (isResetInProgress()) return false;
+    if (isResettingNow()) return false;
     // Вне Telegram ничего не сохраняем — никаких 401 и «фантомных» сейвов.
     if (!isCloudAvailable()) return false;
     // ★ До завершения первой синхронизации не пушим: иначе самый первый
@@ -1613,7 +1640,8 @@ async function syncCloudOnStart() {
   // Сброс прогресса: гасим возможное восстановление облака и убираем
   // временный флаг, иначе он навсегда заблокирует синхронизацию.
   if (isResetInProgress()) {
-    try { localStorage.removeItem(CLOUD_RESET_FLAG); } catch (e) { /* ignore */ }
+    // ★ Метку сброса НЕ снимаем до успешной записи чистого сейва: иначе
+    //   закрытие игры до первой синхронизации вернуло бы старый прогресс.
     // ★ Не даём второму вызову (main.js + load) сразу вернуть старый сейв.
     try { sessionStorage.setItem(CLOUD_RESET_SKIP_KEY, '1'); } catch (e) { /* ignore */ }
     try { sessionStorage.setItem(CLOUD_SYNC_FLAG, '1'); } catch (e) { /* ignore */ }
@@ -1883,7 +1911,7 @@ function stopCloudAutosave() {
 // ★ Включает автосохранение при сворачивании/закрытии (идемпотентно)
 function initCloudSave() {
   if (!CLOUD_ENABLED) return false; // облако выключено — локальный автосейв уже работает
-  if (isResetInProgress()) return false;
+  if (isResettingNow()) return false;
   try {
     if (window.__cloudSaveInited) {
       if (CLOUD_AUTOSAVE_MS > 0) startCloudAutosave();
@@ -2444,6 +2472,7 @@ window.applyCloudSaveToRuntime = applyCloudSaveToRuntime;
 window.mergeOwnedProgress = mergeOwnedProgress;
 window.initCloudSave = initCloudSave;
 window.isCloudAvailable = isCloudAvailable;
+window.isProgressResetPending = hasPendingProgressReset;
 window.startCloudAutosave = startCloudAutosave;
 window.stopCloudAutosave = stopCloudAutosave;
 window.autoSaveToCloud = autoSaveToCloud;
@@ -2469,7 +2498,7 @@ function flushCloudOnHide() {
     //   Раньше ранние return ниже теряли последние секунды прогресса.
     if (typeof saveGame === 'function') saveGame({ skipCloud: true });
     if (!isCloudAvailable()) return false;
-    if (isResetInProgress()) return false;
+    if (isResettingNow()) return false;
     // До первой синхронизации не пушим устаревший локальный сейв.
     if (window.__cloudStartSettled === false) return false;
     if (_cloudSaveInFlight > 0) return false; // уже летит свежее состояние

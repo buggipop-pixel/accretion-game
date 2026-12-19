@@ -1301,6 +1301,10 @@ app.get('/api/leaderboard', async (req, res) => {
 app.post('/api/save', async (req, res) => {
   try {
     const { initData, saveData, baseVersion } = req.body || {};
+    // ★ Осознанный сброс прогресса игроком (кнопка «Сброс»): чистый сейв
+    //   должен перезаписать облако даже если версия на сервере ушла вперёд,
+    //   а старые якоря/кошелёк не должны «дотянуть» прошлую империю.
+    const isSelfReset = !!(req.body && req.body.reset === true);
     const user = validateInitData(initData);
     if (!user) return res.status(401).json({ error: 'Invalid initData' });
     // Игрок сейчас в игре — фиксируем присутствие даже если сейв придёт позже.
@@ -1362,7 +1366,7 @@ app.post('/api/save', async (req, res) => {
 
     // ★ Скачок ресурсов за секунды — это не игра, а подмена сейва.
     // Не блокируем (можно и ошибиться), но фиксируем для админки.
-    if (existing && existing.data && !adminTrust) {
+    if (!isSelfReset && existing && existing.data && !adminTrust) {
       try {
         // ★ Структурированные находки: в алерте будут числа «ожидаемо
         //   в час vs фактически», а не просто флаг jump:dust.
@@ -1502,7 +1506,7 @@ app.post('/api/save', async (req, res) => {
     // Писать можно только поверх той версии, которую клиент реально видел.
     // Клиент без версии (0/undefined) не имеет права затирать чужой прогресс → 409.
     const baseVer = Number(baseVersion);
-    if (existing && existing.data && (!Number.isFinite(baseVer) || baseVer !== curVersion)) {
+    if (!isSelfReset && existing && existing.data && (!Number.isFinite(baseVer) || baseVer !== curVersion)) {
       return res.status(409).json({
         ok: false, conflict: true,
         data: existing.data, saved_at: existing.saved_at, version: curVersion,
@@ -1512,7 +1516,7 @@ app.post('/api/save', async (req, res) => {
     //   его lastTick мог отстать на часы. Досчитываем реальное время
     //   сами, прежде чем ставить новый серверный якорь. События не
     //   трогаем: их разыгрывает cron/load, чтобы не плодить пуши.
-    if (gameCore && typeof gameCore.worldTick === 'function') {
+    if (!isSelfReset && gameCore && typeof gameCore.worldTick === 'function') {
       const existingTick = (existing && existing.data) ? Number(existing.data.worldTickAt) || 0 : 0;
       // ★ Якорь — последний КЛИЕНТСКИЙ тик, а не прошлый серверный сейв:
       //   живой клиент двигает lastTick каждый кадр, поэтому дельта ≈ 0
@@ -1529,6 +1533,7 @@ app.post('/api/save', async (req, res) => {
         if (tick && tick.data) {
           safeSave = tick.data;
           appendOfflineWaveEvents(safeSave, tick.out, Date.now());
+          appendLiveInvasionEvents(safeSave, tick.out, Date.now());
         } else {
           // ★ Тик упал (баг в формулах) — не теряем сейв клиента, но
           //   пишем в лог; якорь ниже сдвигается, т.к. состояние живого
@@ -1542,6 +1547,10 @@ app.post('/api/save', async (req, res) => {
     // не откатывается из-за гонки автосейва. Все расхождения уходят
     // в админку как структурированные оповещения с причиной и способом.
     let walletToWrite = null;
+    if (isSelfReset) {
+      // Старый кошелёк/бюджет возможностей не должен пережить сброс.
+      try { await redisDel(`wallet:${user.id}`); } catch (e) { /* некритично */ }
+    }
     if (SERVER_AUTHORITATIVE && gameCore) {
       try {
         const wallet = ensureWallet(await readWallet(user.id), safeSave, Date.now());
@@ -1551,7 +1560,7 @@ app.post('/api/save', async (req, res) => {
 
         // ★ Возможности (планеты/системы) должны быть оплачены.
         // Потраченное считаем по своим балансам, а не по словам клиента.
-        const capPrevSave = existing && existing.data ? existing.data : safeSave;
+        const capPrevSave = (!isSelfReset && existing && existing.data) ? existing.data : safeSave;
         const capPrev = withCoreState(capPrevSave,
           function() { return gameCore.capability(); }) || 0;
         const nextInfo = withCoreState(safeSave, function() {
@@ -1831,6 +1840,7 @@ app.post('/api/load', async (req, res) => {
         if (meaningful) {
           data = tick.data;
           appendOfflineWaveEvents(data, tick.out, nowLoad);
+          appendLiveInvasionEvents(data, tick.out, nowLoad);
           appendWorldTickEvents(data, tick, nowLoad);
           payload.data = data;
           payload.saved_at = nowLoad;
@@ -3574,6 +3584,34 @@ function appendOfflineWaveEvents(data, out, now) {
       }, '☠️', '#ff2a2a');
   }
 }
+// ★ Живые вторжения, разыгранные серверным тиком (js/invasions.js: tickInvasions):
+//   addEvent в песочнице складывает события в out.liveEvents — переносим их
+//   в журнал сейва с тем же временем, когда они реально случились.
+function appendLiveInvasionEvents(data, out, now) {
+  if (!data || !out || !Array.isArray(out.liveEvents) || !out.liveEvents.length) return;
+  if (!Array.isArray(data.eventLog)) data.eventLog = [];
+  const at = Number(now) || Date.now();
+  let added = 0;
+  for (let i = 0; i < out.liveEvents.length; i++) {
+    const ev = out.liveEvents[i] || {};
+    const type = String(ev.type || '');
+    if (!type) continue;
+    const text = String(ev.text || '');
+    if (!text) continue;
+    const meta = (ev.opts && ev.opts.meta) ? ev.opts.meta : null;
+    let icon = '⚔️';
+    let color = '#ff9944';
+    if (type === 'invasion_end') { icon = '🏁'; color = '#ff9944'; }
+    else if (type === 'invasion_destroy') { icon = '💀'; color = '#ff2a2a'; }
+    else if (type === 'fleet_loss') { icon = '🚀'; color = '#ff9944'; }
+    else if (type === 'defense_active') { icon = '🛡'; color = '#7ee0a8'; }
+    data.eventLog.unshift({ ts: at, type: type, text: text, icon: icon, color: color, meta: meta });
+    added++;
+  }
+  if (data.eventLog.length > 100) data.eventLog.length = 100;
+  if (added > 0) data.eventLogUnread = Math.max(0, Number(data.eventLogUnread) || 0) + added;
+}
+
 // ─── Живой мир: журнал и текст пушей ──────────────────────────
 // ★ Событие живёт по реальному времени и пишется в журнал сейва
 //   в момент срабатывания, а не в момент входа игрока.
@@ -3820,6 +3858,7 @@ async function runPushScan(source, opts) {
         if (tick && tick.data) {
           data = tick.data;
           appendOfflineWaveEvents(data, tick.out, now);
+          appendLiveInvasionEvents(data, tick.out, now);
           appendWorldTickEvents(data, tick, now);
           // ★ Без этой строки в Redis уходили бы saved_at/version,
           //   но НЕ прожитое время: каждый проход тикал бы заново от
@@ -3885,6 +3924,23 @@ async function runPushScan(source, opts) {
         // 4. Вторжения из этого тика — обычное уведомление, как при живом спавне.
         if (pushEnabled) {
           const invasionCfg = gameCore.invasionConfig() || {};
+          const liveSpawns = (tick && tick.out && Array.isArray(tick.out.liveInvasionSpawns))
+            ? tick.out.liveInvasionSpawns : [];
+          for (let si = 0; si < liveSpawns.length; si++) {
+            const inv = liveSpawns[si] || {};
+            const tier = (invasionCfg.tiers && invasionCfg.tiers[inv.tierKey]) || {};
+            const text = buildInvasionNotice({
+              difficulty: Number(inv.difficulty) || Number(tier.difficulty) || 1,
+              tierLabel: tier.label || inv.tierKey || '',
+              targetLabel: offlineWaveTargetLabel(data, inv.systemIdx),
+              ships: Array.isArray(inv.ships) ? inv.ships : [],
+              robberyMin: Math.round((Number(invasionCfg.robberyDuration) || 45 * 60 * 1000) / 60000),
+              destructionMin: Math.round((Number(invasionCfg.destructionDuration) || 15 * 60 * 1000) / 60000),
+            });
+            const ok = await sendNotification(userId, text);
+            if (ok) stats.delivered++; else stats.failed++;
+            if (si < liveSpawns.length - 1) await new Promise((r) => setTimeout(r, 400));
+          }
           const waves = (tick && tick.out && Array.isArray(tick.out.invasionWaves)) ? tick.out.invasionWaves : [];
           for (let wi = 0; wi < waves.length; wi++) {
             const wave = waves[wi] || {};

@@ -3290,6 +3290,12 @@ function finishCloudStart(applied) {
   const hadDeferred = !!window.__deferredOfflineResult || window.__deferOfflineNotify === true;
   // ★ Синхронизация завершилась (успешно или нет) — разрешаем случайные события.
   window.__cloudStartSettled = true;
+  // ★ После сброса прогресса сразу заливаем чистый сейв в облако, не ждём
+  //   периодического автосохранения: иначе закрытие игры до него вернёт старьё.
+  if (typeof window.isProgressResetPending === 'function' && window.isProgressResetPending() &&
+      typeof autoSaveToCloud === 'function') {
+    setTimeout(function () { autoSaveToCloud(true, false, { immediate: true }); }, 300);
+  }
   // ★ Вся информация о сейве — в диагностический лог (Настройки → Логи).
   console.log('[Save] старт: sync=' + (applied === true ? 'ok' : 'нет') +
     ', облако_применено=' + cloudDataApplied + ', telegram=' + cloudLive);
